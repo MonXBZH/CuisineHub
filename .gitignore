@@ -1,0 +1,12 @@
+# Recettes Lidl synchronisées : contenu de tiers, à ne pas publier (régénérable avec tools/sync-lidl.mjs)
+data/lidl-recipes.json
+maquette/lidl-recipes.js
+
+# Rust
+target/
+
+# Divers
+node_modules/
+.env
+*.log
+.DS_Store
