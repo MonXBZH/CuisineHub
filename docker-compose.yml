@@ -1,0 +1,35 @@
+# CuisineHub — déploiement avec Docker Compose, image construite depuis les sources.
+#
+#   docker compose up -d --build     construire et lancer
+#   docker compose logs -f           suivre les journaux
+#   docker compose down              arrêter (les données restent dans le volume)
+#
+# Le hub est ensuite joignable sur http://<machine>:8080 (santé : /health).
+# Aucune authentification pour l'instant : à n'exposer que sur le réseau de la maison.
+
+name: cuisinehub
+
+services:
+  cuisinehub:
+    build:
+      context: .
+    image: cuisinehub:local
+    container_name: cuisinehub
+    restart: unless-stopped
+    ports:
+      - "${CUISINEHUB_PORT:-8080}:8080"
+    environment:
+      # Fuseau du foyer : les dates de péremption et le planning suivent le jour local.
+      TZ: ${TZ:-Europe/Paris}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - cuisinehub-data:/data
+    # Durcissement : système de fichiers en lecture seule (seul /data est inscriptible),
+    # aucune capacité Linux, pas d'élévation de privilèges.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  cuisinehub-data:

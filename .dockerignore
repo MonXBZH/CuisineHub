@@ -1,0 +1,17 @@
+# Seuls le workspace Cargo et ses crates entrent dans le contexte de build.
+.git
+.gitignore
+target
+**/target
+maquette
+data
+tools
+*.md
+
+# L'image Rust fournit déjà la bonne version ; le fichier ferait télécharger rustfmt et clippy.
+rust-toolchain.toml
+
+Dockerfile
+.dockerignore
+docker-compose*.yml
+.env

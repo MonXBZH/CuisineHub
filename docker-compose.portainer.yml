@@ -1,0 +1,41 @@
+# CuisineHub — stack Portainer (Stacks > Add stack > Web editor, coller ce fichier).
+#
+# Portainer ne construit pas l'image : il la tire d'un registre. Avant le premier déploiement :
+#   1. Construire et publier l'image multi-arch (amd64 + arm64) depuis le poste de dev :
+#        docker login ghcr.io
+#        docker buildx build --platform linux/amd64,linux/arm64 \
+#          -t ghcr.io/monxbzh/cuisinehub:latest --push .
+#   2. Le paquet GHCR étant privé, déclarer le registre dans Portainer
+#      (Registries > Add registry > Custom : ghcr.io, identifiant GitHub + jeton read:packages).
+#
+# Variables réglables dans « Environment variables » de la stack :
+#   CUISINEHUB_IMAGE  image à déployer        (défaut : ghcr.io/monxbzh/cuisinehub:latest)
+#   CUISINEHUB_PORT   port publié sur l'hôte  (défaut : 8080)
+#   TZ                fuseau du foyer          (défaut : Europe/Paris)
+#   RUST_LOG          niveau des journaux      (défaut : info)
+#
+# Mise à jour : publier une nouvelle image, puis « Update the stack » avec « Re-pull image ».
+# Les données vivent dans le volume nommé « cuisinehub-data » et survivent aux mises à jour.
+
+services:
+  cuisinehub:
+    image: ${CUISINEHUB_IMAGE:-ghcr.io/monxbzh/cuisinehub:latest}
+    container_name: cuisinehub
+    restart: unless-stopped
+    ports:
+      - "${CUISINEHUB_PORT:-8080}:8080"
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - cuisinehub-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      org.opencontainers.image.title: CuisineHub
+
+volumes:
+  cuisinehub-data:
+    name: cuisinehub-data
