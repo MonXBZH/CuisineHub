@@ -1,0 +1,8 @@
+#!/bin/sh
+# Refuse tout push vers main : main ne change que par une pull request fusionnée sur GitHub.
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "Push refusé vers main : ouvre une pull request depuis dev." >&2
+    exit 1
+  fi
+done
