@@ -1,0 +1,46 @@
+//! Logique métier pure de `CuisineHub`, sans base de données ni réseau.
+//!
+//! Partagée par le serveur du hub, l'interface (WebAssembly) et l'appli tickets Android.
+//! Les fonctions reçoivent la date du jour en paramètre : aucune ne lit l'horloge.
+//!
+//! - [`Stock`], [`Catalog`] : ce qu'il y a dans la cuisine ;
+//! - [`check`], [`Availability`] : ce qu'on peut cuisiner ;
+//! - [`allocate`], [`shopping`] : planning de la semaine et liste de courses ;
+//! - [`parse_ticket`], [`import_ticket`] : tickets de caisse ;
+//! - [`QuickCards`] : cartes d'ajout rapide ;
+//! - [`check_machine`] : règles de sécurité du robot ;
+//! - [`lidl`] : conversion des recettes officielles Monsieur Cuisine.
+
+mod cards;
+mod catalog;
+mod feasibility;
+mod ids;
+pub mod lidl;
+mod machine;
+mod planning;
+mod quantity;
+mod receipt;
+mod recipe;
+mod stock;
+mod text;
+
+pub use cards::{DuplicateCard, OnDuplicate, QuickCard, QuickCards, StepDirection, card_step};
+pub use catalog::{Catalog, Product};
+pub use feasibility::{Availability, Feasibility, NeedStatus, check};
+pub use ids::{CardId, PlanEntryId, ProductId, RecipeId, TicketId};
+pub use machine::{
+    MachineIssue, MachineSetting, Program, TEMPERATURES, UnknownProgram, check_machine,
+};
+pub use planning::{
+    ExtraItem, NeedUse, PlanEntry, PlannedNeed, ShoppingItem, Slot, allocate, plan_needs, shopping,
+};
+pub use quantity::{Qty, QtyDisplay, Unit};
+pub use receipt::{
+    Aliases, ImportOutcome, ImportedTickets, LabelMatch, ReviewLine, ReviewedLine, Ticket,
+    TicketLine, import_ticket, match_label, parse_ticket, qty_from_label,
+};
+pub use recipe::{
+    Ingredient, Need, Provenance, Recipe, Recipes, Source, Step, TrackedAmount, Visibility,
+};
+pub use stock::{Stock, StockEntry};
+pub use text::normalize;
