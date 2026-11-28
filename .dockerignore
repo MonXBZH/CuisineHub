@@ -15,3 +15,7 @@ Dockerfile
 .dockerignore
 docker-compose*.yml
 .env
+.env.example
+.github
+.githooks
+docs

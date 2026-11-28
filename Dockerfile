@@ -4,9 +4,8 @@
 # Compilation croisée sur l'architecture de la machine de build (pas d'émulation QEMU, lente
 # pour Rust), puis binaire copié dans une image distroless sans shell, exécutée en non-root.
 #
-#   Image locale :      docker buildx build --load -t cuisinehub:local .
-#   Multi-arch + push : docker buildx build --platform linux/amd64,linux/arm64 \
-#                         -t ghcr.io/monxbzh/cuisinehub:latest --push .
+#   Image locale : docker buildx build --load -t cuisinehub:local .
+#   Les images publiées (ghcr.io/monxbzh/cuisinehub) sont construites par la CI : .github/workflows/images.yml.
 
 ARG RUST_IMAGE=rust:1.100-slim-trixie
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot
@@ -28,9 +27,11 @@ RUN xx-apt-get update \
 
 WORKDIR /src
 COPY . .
+# Version affichée par l'appli (git describe, fournie par la CI) ; vide = build local « -dev ».
+ARG VERSION=
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,id=cuisinehub-target-${TARGETPLATFORM} \
-    xx-cargo build --release --locked -p cuisinehub-server \
+    CUISINEHUB_VERSION="$VERSION" xx-cargo build --release --locked -p cuisinehub-server \
     && bin="target/$(xx-cargo --print-target-triple)/release/cuisinehub-server" \
     && xx-verify "$bin" \
     && cp "$bin" /cuisinehub-server

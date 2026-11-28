@@ -49,7 +49,7 @@ pub async fn health(State(db): State<Database>) -> (StatusCode, Json<Health>) {
         Json(Health {
             status,
             database,
-            version: env!("CARGO_PKG_VERSION"),
+            version: crate::version(),
         }),
     )
 }

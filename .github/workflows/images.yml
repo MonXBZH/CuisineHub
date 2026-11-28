@@ -1,0 +1,83 @@
+# Construit l'image CuisineHub et la publie sur le registre de GitHub (ghcr.io/<compte>/cuisinehub), pour amd64 et
+# arm64. Se lance à chaque push sur main (une pull request de dev fusionnée), sur les tags de version
+# (v1.2.0 -> image 1.2.0) et à la demande. Le travail quotidien se fait sur dev, où ci.yml ne lance que les tests.
+name: images
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+# Chaque action est épinglée sur l'empreinte complète d'un commit (le tag en commentaire, tenu à jour par Dependabot) :
+# un tag déplacé ne peut pas changer le code qui s'exécute avec le jeton du registre.
+permissions:
+  contents: read
+# Un push plus récent sur la même branche annule la construction qu'il rend obsolète.
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  # Dernier garde-fou avant publication : les tests passent, et un tag de version est posé sur main et correspond
+  # à la version du workspace Cargo.
+  tests:
+    # Pas « tests » : ce nom est le statut exigé sur les pull requests (ci.yml).
+    name: tests before publishing
+    # Un lancement manuel depuis une autre branche ne doit pas publier du code non fusionné.
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: a version tag must point at a commit of main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+      - name: a version tag must match the Cargo workspace version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/p' Cargo.toml | grep -m1 '^version' | cut -d'"' -f2)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::$GITHUB_REF_NAME does not match Cargo.toml version $version"; exit 1; }
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
+  build:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # Seul ce job peut publier des paquets ; le GITHUB_TOKEN n'obtient rien d'autre.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # Tout l'historique et les tags : git describe donne la version affichée par l'appli (« v1.2.1 », « v1.2.1-3-gabc1234 »).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: version
+        run: echo "version=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
+      # Pas de QEMU : le Dockerfile compile en croisé (tonistiigi/xx) pour arm64 depuis le runner amd64.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          # GHCR exige un nom en minuscules (le compte s'écrit MonXBZH).
+          images: ghcr.io/monxbzh/cuisinehub
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=sha,format=short
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          pull: true
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

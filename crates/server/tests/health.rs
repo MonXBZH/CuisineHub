@@ -34,7 +34,7 @@ async fn health_reports_ok_with_working_database() {
     let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(json["status"], "ok");
     assert_eq!(json["database"], "ok");
-    assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(json["version"], cuisinehub_server::version());
 }
 
 #[tokio::test]

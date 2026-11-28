@@ -24,7 +24,12 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(config.addr)
         .await
         .with_context(|| format!("écoute sur {}", config.addr))?;
-    tracing::info!(addr = %config.addr, db = %config.db_path.display(), "CuisineHub démarré");
+    tracing::info!(
+        version = cuisinehub_server::version(),
+        addr = %config.addr,
+        db = %config.db_path.display(),
+        "CuisineHub démarré"
+    );
 
     axum::serve(listener, app(db))
         .with_graceful_shutdown(shutdown_signal())

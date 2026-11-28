@@ -1,41 +1,38 @@
-# CuisineHub — stack Portainer (Stacks > Add stack > Web editor, coller ce fichier).
-#
-# Portainer ne construit pas l'image : il la tire d'un registre. Avant le premier déploiement :
-#   1. Construire et publier l'image multi-arch (amd64 + arm64) depuis le poste de dev :
-#        docker login ghcr.io
-#        docker buildx build --platform linux/amd64,linux/arm64 \
-#          -t ghcr.io/monxbzh/cuisinehub:latest --push .
-#   2. Le paquet GHCR étant privé, déclarer le registre dans Portainer
-#      (Registries > Add registry > Custom : ghcr.io, identifiant GitHub + jeton read:packages).
-#
-# Variables réglables dans « Environment variables » de la stack :
-#   CUISINEHUB_IMAGE  image à déployer        (défaut : ghcr.io/monxbzh/cuisinehub:latest)
-#   CUISINEHUB_PORT   port publié sur l'hôte  (défaut : 8080)
-#   TZ                fuseau du foyer          (défaut : Europe/Paris)
-#   RUST_LOG          niveau des journaux      (défaut : info)
-#
-# Mise à jour : publier une nouvelle image, puis « Update the stack » avec « Re-pull image ».
-# Les données vivent dans le volume nommé « cuisinehub-data » et survivent aux mises à jour.
-
+# CuisineHub pour Portainer (ou tout serveur qui tire les images au lieu de les construire).
+# Coller ce fichier dans une stack Portainer (Web editor, ou Repository sur la branche main) et régler les variables
+# dans « Environment variables » (mêmes noms que .env.example). Les images viennent du registre de GitHub, construites
+# par la CI : voir docs/DEPLOIEMENT.md, « Variante Portainer ».
 services:
   cuisinehub:
-    image: ${CUISINEHUB_IMAGE:-ghcr.io/monxbzh/cuisinehub:latest}
-    container_name: cuisinehub
-    restart: unless-stopped
+    image: ${CUISINEHUB_IMAGE:-ghcr.io/monxbzh/cuisinehub}:${CUISINEHUB_TAG:-latest}
     ports:
-      - "${CUISINEHUB_PORT:-8080}:8080"
+      # Le téléphone y accède sur le réseau de la maison : 0.0.0.0 par défaut. Derrière un reverse proxy, mettre
+      # l'adresse interne du serveur (ou 127.0.0.1). Port hôte : CUISINEHUB_PORT (8080 par défaut ; le conteneur garde 8080).
+      - "${CUISINEHUB_BIND:-0.0.0.0}:${CUISINEHUB_PORT:-8080}:8080"
     environment:
+      # Fuseau du foyer : les dates de péremption et le planning suivent le jour local.
       TZ: ${TZ:-Europe/Paris}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - cuisinehub-data:/data
+    restart: unless-stopped
     read_only: true
-    cap_drop: [ALL]
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
-    labels:
-      org.opencontainers.image.title: CuisineHub
+    init: true
+    mem_limit: 128m
+    pids_limit: 64
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
+  # La base SQLite (à sauvegarder). Portainer préfixe le nom de la stack : <stack>_cuisinehub-data.
   cuisinehub-data:
-    name: cuisinehub-data

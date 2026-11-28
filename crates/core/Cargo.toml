@@ -1,6 +1,6 @@
 [package]
 name = "cuisine-core"
-version = "0.1.0"
+version.workspace = true
 description = "Logique métier pure de CuisineHub : stock, recettes, planning, courses, tickets, réglages du robot."
 edition.workspace = true
 rust-version.workspace = true

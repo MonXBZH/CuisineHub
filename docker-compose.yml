@@ -1,35 +1,43 @@
-# CuisineHub — déploiement avec Docker Compose, image construite depuis les sources.
-#
-#   docker compose up -d --build     construire et lancer
-#   docker compose logs -f           suivre les journaux
-#   docker compose down              arrêter (les données restent dans le volume)
-#
-# Le hub est ensuite joignable sur http://<machine>:8080 (santé : /health).
-# Aucune authentification pour l'instant : à n'exposer que sur le réseau de la maison.
-
+# CuisineHub avec Docker Compose, image construite depuis les sources (serveur de dev, ou sans GitHub).
+#   cp .env.example .env              puis ajuster si besoin
+#   docker compose up -d --build      construire et lancer
+#   docker compose logs -f            suivre les journaux
+#   docker compose down               arrêter (les données restent dans le volume)
+# Le hub répond ensuite sur http://<machine>:8080 (santé : /health). Images prêtes à l'emploi : docker-compose.portainer.yml.
 name: cuisinehub
 
 services:
   cuisinehub:
     build:
       context: .
+      args:
+        # Version affichée par l'appli ; vide = « <version>-dev ». Ex. : CUISINEHUB_VERSION=$(git describe --tags --always)
+        VERSION: ${CUISINEHUB_VERSION:-}
     image: cuisinehub:local
-    container_name: cuisinehub
-    restart: unless-stopped
     ports:
-      - "${CUISINEHUB_PORT:-8080}:8080"
+      - "${CUISINEHUB_BIND:-0.0.0.0}:${CUISINEHUB_PORT:-8080}:8080"
     environment:
-      # Fuseau du foyer : les dates de péremption et le planning suivent le jour local.
       TZ: ${TZ:-Europe/Paris}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - cuisinehub-data:/data
-    # Durcissement : système de fichiers en lecture seule (seul /data est inscriptible),
-    # aucune capacité Linux, pas d'élévation de privilèges.
+    restart: unless-stopped
     read_only: true
-    cap_drop: [ALL]
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+    init: true
+    mem_limit: 128m
+    pids_limit: 64
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   cuisinehub-data:
