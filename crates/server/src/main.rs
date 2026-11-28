@@ -1,0 +1,71 @@
+//! Point d'entrée : `cuisinehub-server` lance le serveur, `cuisinehub-server healthcheck`
+//! sonde un serveur déjà lancé (code de sortie 0 = en bonne santé).
+
+use std::io::IsTerminal;
+
+use anyhow::{Context, Result};
+use cuisinehub_server::{Config, Database, app, probe};
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let config = Config::from_env()?;
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        return probe(config.probe_addr());
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        // Pas de codes couleur dans les journaux d'un conteneur (Portainer, `docker logs`).
+        .with_ansi(std::io::stdout().is_terminal())
+        .init();
+
+    let db = Database::open(&config.db_path)?;
+    let listener = tokio::net::TcpListener::bind(config.addr)
+        .await
+        .with_context(|| format!("écoute sur {}", config.addr))?;
+    tracing::info!(
+        version = cuisinehub_server::version(),
+        addr = %config.addr,
+        db = %config.db_path.display(),
+        "CuisineHub démarré"
+    );
+
+    axum::serve(listener, app(db))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("serveur HTTP")?;
+    tracing::info!("CuisineHub arrêté");
+    Ok(())
+}
+
+/// Attend Ctrl+C ou SIGTERM (`docker stop`) pour terminer proprement les requêtes en cours.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %err, "écoute de Ctrl+C impossible");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "écoute de SIGTERM impossible");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    tracing::info!("arrêt demandé");
+}

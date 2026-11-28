@@ -1,0 +1,19 @@
+[package]
+name = "cuisine-core"
+version.workspace = true
+description = "Logique métier pure de CuisineHub : stock, recettes, planning, courses, tickets, réglages du robot."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["serde", "std"] }
+regex = "1.13.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+unicode-normalization = "0.1.26"
+

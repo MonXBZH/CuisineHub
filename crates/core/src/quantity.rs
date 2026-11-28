@@ -1,0 +1,274 @@
+//! Quantités en virgule fixe et unités de base.
+//!
+//! Une [`Qty`] compte des **centièmes** de l'unité de base du produit (g, ml ou pièce) : la
+//! maquette arrondissait déjà au centième, et des entiers évitent toute dérive des flottants
+//! (0,1 + 0,2 ≠ 0,3) dans les additions de stock.
+
+use std::fmt;
+use std::num::NonZeroU32;
+use std::ops::{Add, AddAssign};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+/// Centièmes par unité.
+const SCALE: u64 = 100;
+
+/// Plus grande quantité acceptée depuis un flottant (en unités), bien en deçà de `u64::MAX`.
+const MAX_UNITS: u64 = 1_000_000_000_000;
+/// Même borne, en flottant (valeur exacte : 10¹² < 2⁵³).
+const MAX_UNITS_F64: f64 = 1e12;
+/// Même borne, en centièmes.
+const MAX_HUNDREDTHS: u64 = MAX_UNITS * SCALE;
+
+/// Unité de base d'un produit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unit {
+    /// Grammes.
+    G,
+    /// Millilitres.
+    Ml,
+    /// Pièces.
+    Pc,
+}
+
+/// Quantité positive dans l'unité de base, au centième près.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Qty(u64);
+
+impl Qty {
+    /// Quantité nulle.
+    pub const ZERO: Self = Self(0);
+
+    /// Plus grande quantité représentable (10¹² unités) : toute opération y est bornée, si bien
+    /// qu'une quantité calculée reste toujours relisible depuis JSON ou SQLite.
+    pub const MAX: Self = Self(MAX_HUNDREDTHS);
+
+    /// Borne une valeur en centièmes à [`Qty::MAX`].
+    const fn clamped(hundredths: u64) -> Self {
+        Self(if hundredths > MAX_HUNDREDTHS {
+            MAX_HUNDREDTHS
+        } else {
+            hundredths
+        })
+    }
+
+    /// Quantité entière (`Qty::units(500)` = 500 g, 500 ml ou 500 pièces).
+    #[must_use]
+    pub const fn units(n: u64) -> Self {
+        Self::clamped(n.saturating_mul(SCALE))
+    }
+
+    /// Quantité exprimée en centièmes (`from_hundredths(150)` = 1,5).
+    #[must_use]
+    pub const fn from_hundredths(hundredths: u64) -> Self {
+        Self::clamped(hundredths)
+    }
+
+    /// Quantité en centièmes.
+    #[must_use]
+    pub const fn hundredths(self) -> u64 {
+        self.0
+    }
+
+    /// Convertit un flottant (arrondi au centième). `None` si négatif, non fini ou démesuré.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "valeur vérifiée finie, positive et bornée juste avant"
+    )]
+    pub fn from_f64(value: f64) -> Option<Self> {
+        if !value.is_finite() || value < 0.0 || value > MAX_UNITS_F64 {
+            return None;
+        }
+        Some(Self((value * 100.0).round() as u64))
+    }
+
+    /// Valeur en unités, pour l'affichage et les échanges JSON.
+    #[must_use]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "quantités bornées très en deçà de 2^52"
+    )]
+    pub fn to_f64(self) -> f64 {
+        self.0 as f64 / 100.0
+    }
+
+    /// Vrai si la quantité est nulle.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Soustraction bornée à zéro (un stock ne devient jamais négatif).
+    #[must_use]
+    pub const fn saturating_sub(self, other: Self) -> Self {
+        Self(self.0.saturating_sub(other.0))
+    }
+
+    /// Multiplie par un nombre d'articles (« 2 × 20 cl »).
+    #[must_use]
+    pub const fn times(self, count: u32) -> Self {
+        Self::clamped(self.0.saturating_mul(count as u64))
+    }
+
+    /// Règle de trois `self × num / den`, arrondie au centième le plus proche.
+    #[must_use]
+    pub fn scale(self, num: u32, den: NonZeroU32) -> Self {
+        let num = u128::from(num);
+        let den = u128::from(den.get());
+        let scaled = (u128::from(self.0) * num * 2 + den) / (den * 2);
+        Self::clamped(u64::try_from(scaled).unwrap_or(u64::MAX))
+    }
+
+    /// Nombre de conditionnements de taille `pack` pour couvrir `self` (arrondi au-dessus).
+    /// Un conditionnement nul compte comme une unité.
+    #[must_use]
+    pub fn packs(self, pack: Self) -> u64 {
+        let pack = if pack.is_zero() { SCALE } else { pack.0 };
+        self.0.div_ceil(pack)
+    }
+
+    /// Affichage lisible dans l'unité donnée : 1500 g → « 1,5 kg », 250 ml → « 25 cl ».
+    #[must_use]
+    pub const fn display(self, unit: Unit) -> QtyDisplay {
+        QtyDisplay { qty: self, unit }
+    }
+}
+
+impl Add for Qty {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        Self::clamped(self.0.saturating_add(rhs.0))
+    }
+}
+
+impl AddAssign for Qty {
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+
+impl std::iter::Sum for Qty {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::ZERO, Add::add)
+    }
+}
+
+impl Serialize for Qty {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.to_f64())
+    }
+}
+
+impl<'de> Deserialize<'de> for Qty {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        Self::from_f64(value)
+            .ok_or_else(|| de::Error::custom(format!("quantité invalide : {value}")))
+    }
+}
+
+/// Quantité formatée pour l'affichage (voir [`Qty::display`]).
+#[derive(Debug, Clone, Copy)]
+pub struct QtyDisplay {
+    qty: Qty,
+    unit: Unit,
+}
+
+impl fmt::Display for QtyDisplay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let units = self.qty.0 / SCALE;
+        // (diviseur vers l'unité affichée, suffixe)
+        let (divisor, suffix) = match self.unit {
+            Unit::G if units >= 1000 => (1000, " kg"),
+            Unit::G => (1, " g"),
+            Unit::Ml if units >= 1000 => (1000, " L"),
+            Unit::Ml if units >= 100 => (10, " cl"),
+            Unit::Ml => (1, " ml"),
+            Unit::Pc => (1, ""),
+        };
+        // Dixièmes de l'unité affichée, arrondis au plus proche.
+        let tenths = (self.qty.0 + 5 * divisor) / (10 * divisor);
+        if tenths.is_multiple_of(10) {
+            write!(f, "{}{suffix}", tenths / 10)
+        } else {
+            write!(f, "{},{}{suffix}", tenths / 10, tenths % 10)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nz(n: u32) -> NonZeroU32 {
+        NonZeroU32::new(n).expect("non nul")
+    }
+
+    #[test]
+    fn scale_rounds_to_nearest_hundredth() {
+        assert_eq!(Qty::units(3).scale(3, nz(6)), Qty::from_hundredths(150));
+        assert_eq!(Qty::units(1).scale(1, nz(3)), Qty::from_hundredths(33));
+        assert_eq!(Qty::units(2).scale(1, nz(3)), Qty::from_hundredths(67));
+    }
+
+    #[test]
+    fn from_f64_rejects_invalid_values() {
+        assert_eq!(Qty::from_f64(2.5), Some(Qty::from_hundredths(250)));
+        assert_eq!(Qty::from_f64(-1.0), None);
+        assert_eq!(Qty::from_f64(f64::NAN), None);
+        assert_eq!(Qty::from_f64(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn arithmetic_is_bounded_and_stays_loadable() {
+        assert_eq!(Qty::units(u64::MAX), Qty::MAX);
+        assert_eq!(Qty::MAX.times(1000), Qty::MAX);
+        assert_eq!(Qty::MAX + Qty::MAX, Qty::MAX);
+        assert_eq!(Qty::from_hundredths(u64::MAX), Qty::MAX);
+        let json = serde_json::to_string(&Qty::MAX).expect("json");
+        assert_eq!(
+            serde_json::from_str::<Qty>(&json).expect("relisible"),
+            Qty::MAX
+        );
+        assert_eq!(Qty::MAX.display(Unit::G).to_string(), "1000000000 kg");
+    }
+
+    #[test]
+    fn subtraction_never_goes_negative() {
+        assert_eq!(Qty::units(1).saturating_sub(Qty::units(3)), Qty::ZERO);
+    }
+
+    #[test]
+    fn packs_round_up() {
+        assert_eq!(Qty::units(250).packs(Qty::units(500)), 1);
+        assert_eq!(Qty::units(501).packs(Qty::units(500)), 2);
+        assert_eq!(Qty::units(1000).packs(Qty::units(500)), 2);
+        assert_eq!(Qty::units(3).packs(Qty::ZERO), 3);
+    }
+
+    #[test]
+    fn display_picks_readable_unit() {
+        let show = |n: u64, u: Unit| Qty::units(n).display(u).to_string();
+        assert_eq!(show(1500, Unit::G), "1,5 kg");
+        assert_eq!(show(800, Unit::G), "800 g");
+        assert_eq!(show(2000, Unit::Ml), "2 L");
+        assert_eq!(show(250, Unit::Ml), "25 cl");
+        assert_eq!(show(50, Unit::Ml), "50 ml");
+        assert_eq!(
+            Qty::from_hundredths(150).display(Unit::Pc).to_string(),
+            "1,5"
+        );
+    }
+
+    #[test]
+    fn serde_round_trips_as_decimal_number() {
+        let q: Qty = serde_json::from_str("1.5").expect("json");
+        assert_eq!(q, Qty::from_hundredths(150));
+        assert_eq!(serde_json::to_string(&q).expect("json"), "1.5");
+        assert!(serde_json::from_str::<Qty>("-2").is_err());
+    }
+}

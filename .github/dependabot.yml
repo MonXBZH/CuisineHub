@@ -1,0 +1,23 @@
+# Pull requests hebdomadaires quand une action des workflows, une image de base ou une crate Rust a une nouvelle
+# version. Elles visent dev, comme tout autre changement : main ne reçoit que des fusions depuis dev.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    # Une seule pull request pour les mises à jour mineures et correctives, plutôt qu'une par crate.
+    groups:
+      rust-minor:
+        update-types: [minor, patch]
