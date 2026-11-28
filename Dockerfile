@@ -10,7 +10,7 @@
 ARG RUST_IMAGE=rust:1.100-slim-trixie
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 
-FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.6.1 AS xx
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0 AS xx
 
 # ---------- Compilation ----------
 FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS build
