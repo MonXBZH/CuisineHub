@@ -64,7 +64,7 @@ fn non_blank(value: Option<String>) -> Option<String> {
 
 /// Bornes des coûts acceptés dans l'empreinte : une variable d'environnement erronée ne doit pas
 /// permettre d'épuiser la mémoire ou le processeur à chaque connexion.
-const MAX_M_COST_KIB: u32 = 262_144;
+const MAX_M_COST_KIB: u32 = 65_536;
 const MAX_T_COST: u32 = 16;
 const MAX_P_COST: u32 = 8;
 
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn hash_parameters_beyond_the_bounds_refuse_to_start() {
         for (costs, received) in [
-            ("m=262145,t=1,p=1", "reçu m=262145, t=1, p=1"),
+            ("m=65537,t=1,p=1", "reçu m=65537, t=1, p=1"),
             ("m=8,t=17,p=1", "reçu m=8, t=17, p=1"),
             ("m=72,t=1,p=9", "reçu m=72, t=1, p=9"),
         ] {
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn hash_parameters_at_the_bounds_are_accepted() {
-        for costs in ["m=262144,t=1,p=1", "m=8,t=16,p=1", "m=64,t=1,p=8"] {
+        for costs in ["m=65536,t=1,p=1", "m=8,t=16,p=1", "m=64,t=1,p=8"] {
             let hash = forged_hash(costs);
             assert!(
                 creds(&[(USER_VAR, "marie"), (HASH_VAR, &hash)]).is_ok(),

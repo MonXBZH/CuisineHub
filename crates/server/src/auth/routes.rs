@@ -26,7 +26,7 @@ use crate::{AppState, Config};
 const LOGIN_BODY_LIMIT: usize = 4096;
 const COOKIE_MAX_AGE_SECS: i64 = 7_776_000;
 const COOKIE_ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
-const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'";
+const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
 const BAD_LOGIN: &str = "Identifiant ou mot de passe incorrect";
 
 /// État d'authentification partagé par les requêtes.

@@ -26,6 +26,13 @@ impl Database {
     pub fn open(path: &Path) -> Result<Self> {
         let mut conn = Connection::open(path)
             .with_context(|| format!("ouverture de la base {}", path.display()))?;
+        // Avant le mode WAL : les fichiers -wal et -shm reprennent les droits de la base.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("droits de la base {}", path.display()))?;
+        }
         conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -72,5 +79,30 @@ impl Database {
         self.conn
             .lock()
             .map_err(|_| anyhow!("connexion à la base inutilisable (verrou empoisonné)"))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn database_file_is_private_to_the_owner() {
+        let dir = tempfile::tempdir().expect("dossier");
+        let path = dir.path().join("cuisinehub.db");
+        Database::open(&path).expect("base");
+        let mode = std::fs::metadata(&path)
+            .expect("fichier")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        for suffix in ["-wal", "-shm"] {
+            let side = dir.path().join(format!("cuisinehub.db{suffix}"));
+            if let Ok(meta) = std::fs::metadata(&side) {
+                assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{suffix}");
+            }
+        }
     }
 }

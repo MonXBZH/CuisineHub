@@ -56,6 +56,12 @@ impl Config {
             if let Some(raw) = lookup(TRUSTED_PROXY_VAR).filter(|v| !v.trim().is_empty()) {
                 let proxy = TrustedProxy::parse(&raw)
                     .with_context(|| format!("{TRUSTED_PROXY_VAR} invalide"))?;
+                if proxy.is_wide() {
+                    warnings.push(format!(
+                    "{TRUSTED_PROXY_VAR} : plage trop large (plus qu'un /24 IPv4 ou un /64 IPv6) ; \
+                         pose l'adresse du proxy ou son réseau Docker"
+                ));
+                }
                 Some(proxy)
             } else {
                 warnings.push(format!(
@@ -184,5 +190,23 @@ mod tests {
         assert!(c.warnings.iter().any(|w| w.contains(TRUSTED_PROXY_VAR)));
         let ok = config(&[(TRUSTED_PROXY_VAR, " 10.0.0.0/24 ")]).expect("valide");
         assert!(ok.trusted_proxy.is_some());
+    }
+
+    #[test]
+    fn wide_trusted_proxy_range_warns() {
+        let warns = |raw: &str| {
+            config(&[(TRUSTED_PROXY_VAR, raw)])
+                .expect("valide")
+                .warnings
+                .iter()
+                .any(|w| w.contains("plage trop large"))
+        };
+        assert!(warns("10.0.0.0/16"));
+        assert!(warns("10.0.0.0/23"));
+        assert!(warns("2001:db8::/48"));
+        assert!(!warns("10.0.0.0/24"));
+        assert!(!warns("10.0.0.5"));
+        assert!(!warns("2001:db8:0:1::/64"));
+        assert!(!warns("2001:db8::1"));
     }
 }

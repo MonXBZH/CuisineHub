@@ -41,6 +41,12 @@ impl TrustedProxy {
         Ok(Self { net, prefix })
     }
 
+    /// La plage dépasse-t-elle un /24 (IPv4) ou un /64 (IPv6) ?
+    #[must_use]
+    pub fn is_wide(&self) -> bool {
+        self.prefix < if self.net.is_ipv4() { 24 } else { 64 }
+    }
+
     /// `ip` est-elle dans la plage ?
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
