@@ -82,6 +82,15 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Clé de comptage : IPv4 telle quelle (y compris mappée), IPv6 ramenée à son /64
+/// (un abonné en possède au moins un et change d'adresse à volonté).
+fn client_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((v6.to_bits() & (!0u128 << 64)).into()),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    }
+}
+
 impl Limiter {
     /// Limiteur vide.
     #[must_use]
@@ -94,6 +103,7 @@ impl Limiter {
     /// # Errors
     /// `Err(durée)` : blocage restant avant le prochain essai possible.
     pub fn reserve(&self, ip: IpAddr, now: Instant) -> Result<Attempt, Duration> {
+        let ip = client_key(ip);
         let mut state = lock(&self.state);
         // shortcut: balayage complet au plus 1×/min, mémoire bornée par le débit d'IP sur 15 min.
         if state
@@ -271,6 +281,28 @@ mod tests {
         assert!(l.reserve(ip(999), t).is_err());
         assert!(l.reserve(ip(0), t + 5 * MIN).is_err());
         assert!(l.reserve(ip(999), t + 15 * MIN).is_ok());
+    }
+
+    #[test]
+    fn ipv6_attempts_count_per_slash_64() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        let host = |net: u16, n: u16| -> IpAddr {
+            IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, net, 0, 0, 0, n))
+        };
+        for n in 1..=5 {
+            l.reserve(host(1, n), t).unwrap().fail(t);
+        }
+        assert!(l.reserve(host(1, 6), t).is_err());
+        assert!(l.reserve(host(2, 1), t).is_ok());
+    }
+
+    #[test]
+    fn mapped_ipv4_is_the_same_client_as_ipv4() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        let v4 = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        fail_n(&l, IpAddr::V4(v4), 3, t);
+        fail_n(&l, IpAddr::V6(v4.to_ipv6_mapped()), 2, t);
+        assert!(l.reserve(IpAddr::V4(v4), t).is_err());
     }
 
     #[test]
