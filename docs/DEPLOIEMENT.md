@@ -17,7 +17,7 @@ L'accès demande le compte unique du foyer (§3). Le cookie de session (`__Host-
 ```sh
 cp .env.example .env        # puis renseigner le compte (§3) et le proxy (§4)
 docker compose up -d --build
-curl http://<CUISINEHUB_BIND>:8080/health   # {"status":"ok","database":"ok","version":"…"}
+curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","database":"ok","version":"…"}
 ```
 
 | Variable | Rôle | Défaut |
@@ -26,7 +26,7 @@ curl http://<CUISINEHUB_BIND>:8080/health   # {"status":"ok","database":"ok","ve
 | `CUISINEHUB_PASSWORD_HASH` | empreinte argon2id du mot de passe (obligatoire, sauf essai : prioritaire sur le clair) | aucun |
 | `CUISINEHUB_PASSWORD` | mot de passe en clair, pour un essai : avertissement au démarrage | aucun |
 | `CUISINEHUB_TRUSTED_PROXY` | IP exacte de NPM Plus vue par le conteneur (§4) | absente : connexion en local seulement |
-| `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `0.0.0.0` (à changer) |
+| `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `127.0.0.1` (fermé : à ouvrir sur l'IP interne que NPM Plus joint) |
 | `CUISINEHUB_PORT` | port publié sur l'hôte (le conteneur garde 8080) | `8080` |
 | `TZ` | fuseau du foyer : péremptions et planning au jour local | `Europe/Paris` |
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) | `info` |
@@ -36,7 +36,7 @@ Une variable vide compte comme absente. Le serveur refuse de démarrer sans iden
 
 **Un port publié par Docker contourne le pare-feu de l'hôte** (ufw, firewalld) : Docker écrit ses propres règles
 iptables. Avec `0.0.0.0`, toute machine qui joint l'hôte sur le port 8080 atteint CuisineHub sans passer par NPM Plus.
-Mettre `CUISINEHUB_BIND` sur l'adresse interne que NPM Plus joint, et ne jamais rediriger le port 8080 depuis la box.
+Le défaut est donc `127.0.0.1`. Mettre `CUISINEHUB_BIND` sur l'adresse interne que NPM Plus joint, et ne jamais rediriger le port 8080 depuis la box.
 
 Le conteneur est durci : système de fichiers en lecture seule (seuls `/data` et un `/tmp` en mémoire sont
 inscriptibles), aucune capacité Linux, utilisateur non-root, limites de mémoire, de processus et de CPU, journaux
@@ -72,6 +72,8 @@ Un seul compte pour le foyer, posé par variables d'environnement.
    ```sh
    docker run --rm -it ghcr.io/monxbzh/cuisinehub hash-password
    ```
+   L'image est privée : `docker login ghcr.io` d'abord, ou sans image tirée :
+   `docker compose run --rm cuisinehub hash-password`.
    Elle imprime une ligne `$argon2id$v=19$m=…,t=…,p=…$sel$empreinte`.
 2. **La coller** dans `CUISINEHUB_PASSWORD_HASH`, avec `CUISINEHUB_USER`. Les `$` sont interprétés par Compose, d'où
    l'écriture (vérifiée avec `docker compose config`) :
@@ -88,6 +90,8 @@ Un seul compte pour le foyer, posé par variables d'environnement.
 3. **Changer de mot de passe** : générer une nouvelle empreinte, la remplacer, redéployer. Tous les appareils sont
    alors déconnectés. `CUISINEHUB_PASSWORD` (en clair) ne sert qu'aux essais : elle est ignorée si l'empreinte est posée,
    et sans empreinte chaque redémarrage déconnecte tout le monde (l'empreinte est recalculée avec un nouveau sel).
+   Le mot de passe en clair reste dans l'environnement du processus (lisible par `docker inspect`) : préférer
+   l'empreinte.
 4. **Sessions** : 30 jours glissants, 90 jours au maximum. Le cookie `__Host-…` n'existe qu'en HTTPS.
 5. **Blocage** : 5 échecs par IP en 15 minutes, et 50 échecs toutes IP confondues déclenchent 15 minutes d'attente (en
    IPv6, par bloc /64). Redémarrer le conteneur remet ces compteurs à zéro : ne pas le faire pendant une attaque.
@@ -101,6 +105,15 @@ Un seul compte pour le foyer, posé par variables d'environnement.
    `192.168.1.5` ou `192.168.1.5/32`). Jamais une plage qui contienne la passerelle Docker (`172.17.0.1`…) : un client
    qui joindrait directement le port publié passerait pour le proxy, et pourrait falsifier `X-Forwarded-For`.
    `/0` est refusé. Sans cette variable, la connexion n'est possible qu'en local (avertissement au démarrage).
+   **Si l'IP relevée est une passerelle Docker (`172.x.0.1`), ne pas la poser** : n'importe quel client du port
+   publié passerait pour le proxy. Utiliser l'une des deux issues ci-dessous.
+   - **NPM Plus et CuisineHub sur un réseau Docker commun** : NPM vise l'hôte `cuisinehub`, port `8080` ; le conteneur
+     NPM reçoit une `ipv4_address` fixe, posée dans `CUISINEHUB_TRUSTED_PROXY` ; le port n'est pas publié (ou publié
+     sur `127.0.0.1`).
+   - **NPM sur une autre VM/LXC du même Proxmox** : `CUISINEHUB_BIND` = IP interne de la machine CuisineHub,
+     `CUISINEHUB_TRUSTED_PROXY` = IP de la VM/LXC NPM.
+   - NPM doit transmettre l'hôte avec le port si HTTPS n'est pas sur 443 (en-tête `Host: domaine:port`), sinon
+     `Origin` ≠ `https://Host` et la connexion répond 403.
 5. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
    - laisser la variable vide, se connecter une fois via NPM Plus, puis lire le journal : la ligne `warn`
      « connexion refusée : ni proxy HTTPS ni local » porte `ip=<adresse du pair>` : c'est l'adresse à poser ;
