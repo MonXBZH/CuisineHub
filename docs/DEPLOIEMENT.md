@@ -42,6 +42,9 @@ Le conteneur est durci : système de fichiers en lecture seule (seuls `/data` et
 inscriptibles), aucune capacité Linux, utilisateur non-root, limites de mémoire, de processus et de CPU, journaux
 plafonnés à 3 × 10 Mo. Son état de santé (`docker ps`, Portainer) vient de `cuisinehub-server healthcheck`.
 
+Au démarrage, le serveur restreint la base SQLite (et ses fichiers `-wal` et `-shm`) au propriétaire (0600) : si les droits
+du fichier ne peuvent pas être restreints, il refuse de démarrer (vérifier le propriétaire du volume `/data`).
+
 ## 2. Variante Portainer (images prêtes, aucun build sur le serveur)
 
 Portainer déploie mieux une stack qui **tire** des images qu'une stack qui les construit. Les images sont donc
@@ -98,8 +101,8 @@ Un seul compte pour le foyer, posé par variables d'environnement.
    l'empreinte.
 4. **Sessions** : 30 jours glissants, 90 jours au maximum. Le cookie `__Host-…` n'existe qu'en HTTPS.
 5. **Blocage** : 5 échecs par IP en 15 minutes, et 50 échecs toutes IP confondues déclenchent 15 minutes d'attente (en
-   IPv6, par bloc /64). Le blocage global ne touche pas les adresses qui ont déjà réussi une connexion (32 mémorisées,
-   perdues au redémarrage). Redémarrer le conteneur remet ces compteurs à zéro : ne pas le faire pendant une attaque.
+   IPv6, par bloc /64). Le blocage global ne touche pas les adresses qui ont déjà réussi une connexion (32 mémorisées dans la
+   base, conservées au redémarrage et au changement de mot de passe). Redémarrer le conteneur remet ces compteurs à zéro : ne pas le faire pendant une attaque.
 
 ### Appareil perdu ou volé
 
@@ -122,10 +125,9 @@ redéployer. Toutes les sessions sont effacées au démarrage : l'appareil perdu
      sur `127.0.0.1`).
    - **NPM sur une autre VM/LXC du même Proxmox** : `CUISINEHUB_BIND` = IP interne de la machine CuisineHub,
      `CUISINEHUB_TRUSTED_PROXY` = IP de la VM/LXC NPM.
-   - **NPM Plus en `network_mode: host` sur le même hôte** : pas de réseau Docker commun possible. `CUISINEHUB_BIND` =
-     IP LAN de l'hôte (le port est publié sur cette IP, et NPM vise cette IP), puis relever l'IP vue par le
-     conteneur (point 5). Si c'est la passerelle Docker (`172.x.0.1`), ne pas la poser : passer au réseau Docker
-     commun.
+   - **NPM Plus en `network_mode: host` sur le même hôte** : CuisineHub aussi en `network_mode: host`, avec
+     `CUISINEHUB_ADDR=127.0.0.1:8080` (le port n'est alors joignable que depuis l'hôte) et
+     `CUISINEHUB_TRUSTED_PROXY=127.0.0.1` ; NPM vise `127.0.0.1:8080`. Ne jamais poser la passerelle Docker.
 
    Le serveur avertit au démarrage si `CUISINEHUB_TRUSTED_PROXY` couvre plus qu'un /24 (IPv4) ou un /64 (IPv6).
 
