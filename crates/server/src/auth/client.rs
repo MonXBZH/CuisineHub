@@ -94,7 +94,15 @@ pub fn client_info(
     // Dernière valeur : celle ajoutée par le proxy ; les précédentes viennent du visiteur.
     let ip = last_value(headers, "x-forwarded-for")
         .and_then(|v| v.parse::<IpAddr>().ok())
-        .map_or(peer_ip, |ip| ip.to_canonical());
+        .map_or_else(
+            || {
+                tracing::warn!(
+                    "proxy de confiance sans X-Forwarded-For lisible : tous les visiteurs partagent la même limite"
+                );
+                peer_ip
+            },
+            |ip| ip.to_canonical(),
+        );
     let https =
         last_value(headers, "x-forwarded-proto").is_some_and(|v| v.eq_ignore_ascii_case("https"));
     ClientInfo {
@@ -106,7 +114,15 @@ pub fn client_info(
 }
 
 fn has_forwarding_headers(headers: &HeaderMap) -> bool {
-    headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded")
+    [
+        "x-forwarded-for",
+        "x-forwarded-proto",
+        "x-forwarded-host",
+        "x-real-ip",
+        "forwarded",
+    ]
+    .iter()
+    .any(|name| headers.contains_key(*name))
 }
 
 /// Dernière valeur (séparée par virgule) de la dernière occurrence de l'en-tête.
@@ -148,6 +164,10 @@ fn percent_decode(s: &str) -> Option<String> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = s.get(i + 1..i + 3)?;
+            // `from_str_radix` accepterait un « + » : deux chiffres hexadécimaux, pas moins.
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
@@ -222,10 +242,13 @@ mod tests {
 
     #[test]
     fn no_proxy_configured_only_loopback_logs_in() {
-        let h = headers(&[("x-forwarded-proto", "https")]);
+        let h = HeaderMap::new();
         assert!(may_log_in(&client_info(peer("127.0.0.1"), &h, None)));
         assert!(may_log_in(&client_info(peer("::1"), &h, None)));
         assert!(!may_log_in(&client_info(peer("192.168.1.5"), &h, None)));
+        // Un en-tête de transfert trahit un proxy non déclaré, même en boucle locale.
+        let proxied = headers(&[("x-forwarded-proto", "https")]);
+        assert!(!may_log_in(&client_info(peer("127.0.0.1"), &proxied, None)));
     }
 
     #[test]
@@ -259,12 +282,38 @@ mod tests {
         for (k, v) in [
             ("x-forwarded-for", "203.0.113.7"),
             ("forwarded", "for=203.0.113.7"),
+            ("x-forwarded-proto", "https"),
+            ("x-forwarded-host", "hub.example"),
+            ("x-real-ip", "203.0.113.7"),
         ] {
             let info = client_info(peer("127.0.0.1"), &headers(&[(k, v)]), None);
             assert!(!info.local && !may_log_in(&info), "{k}");
         }
         let mapped = client_info(peer("::ffff:127.0.0.1"), &HeaderMap::new(), None);
         assert!(mapped.local && may_log_in(&mapped));
+    }
+
+    #[test]
+    fn trusted_proxy_without_readable_forwarded_for_falls_back_to_proxy_ip() {
+        for h in [
+            headers(&[("x-forwarded-proto", "https")]),
+            headers(&[
+                ("x-forwarded-for", "pas-une-ip"),
+                ("x-forwarded-proto", "https"),
+            ]),
+        ] {
+            let info = client_info(peer("10.0.0.5"), &h, Some(&proxy()));
+            assert_eq!(info.ip, "10.0.0.5".parse::<IpAddr>().expect("ip"));
+            assert!(info.via_proxy);
+        }
+    }
+
+    #[test]
+    fn percent_decoding_accepts_only_two_hex_digits() {
+        assert_eq!(percent_decode("%2f%41").as_deref(), Some("/A"));
+        for bad in ["%+f", "%-1", "% 1", "%f", "%", "%zz", "%+%+"] {
+            assert_eq!(percent_decode(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -311,6 +360,7 @@ mod tests {
             Some("/a%0d%0aSet-Cookie:x"),
             Some("/a\u{7}"),
             Some("/a%ffb"),
+            Some("/a%+f"),
             Some("/é"),
             Some("%2F%C3%A9"),
             Some("/%C3%A9"),

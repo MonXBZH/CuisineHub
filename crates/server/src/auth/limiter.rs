@@ -55,6 +55,14 @@ impl Bucket {
         }
     }
 
+    /// Après le retrait d'un essai réussi : sous le maximum, le verrou posé par une
+    /// course (un échec concurrent comptait cet essai) n'a plus de raison d'être.
+    fn unlock_if_below(&mut self, max: usize) {
+        if self.attempts.len() < max {
+            self.locked_until = None;
+        }
+    }
+
     fn lock_if_full(&mut self, now: Instant, max: usize) {
         if self.locked_until.is_none() && self.attempts.len() >= max {
             self.locked_until = Some(now + LOCK);
@@ -171,8 +179,10 @@ impl Attempt {
         self.done = true;
         let mut state = lock(&self.state);
         state.global.release(self.reserved);
+        state.global.unlock_if_below(GLOBAL_MAX);
         if let Some(b) = state.per_ip.get_mut(&self.ip) {
             b.release(self.reserved);
+            b.unlock_if_below(PER_IP_MAX);
         }
     }
 
@@ -194,7 +204,7 @@ impl Attempt {
 impl Drop for Attempt {
     fn drop(&mut self) {
         if !self.done {
-            self.record_failure(self.reserved);
+            self.record_failure(Instant::now());
         }
     }
 }
@@ -260,6 +270,43 @@ mod tests {
             drop(l.reserve(ip(1), t).unwrap());
         }
         assert!(l.reserve(ip(1), t + MIN).is_err());
+    }
+
+    #[test]
+    fn success_lifts_a_lock_caused_by_a_racing_failure() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        fail_n(&l, ip(1), 3, t);
+        let honest = l.reserve(ip(1), t).unwrap();
+        let wrong = l.reserve(ip(1), t).unwrap();
+        wrong.fail(t);
+        assert!(l.reserve(ip(1), t).is_err());
+        honest.succeed();
+        assert!(l.reserve(ip(1), t).is_ok());
+    }
+
+    #[test]
+    fn success_lifts_the_global_lock_it_caused() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        for n in 0..48 {
+            fail_n(&l, ip(n), 1, t);
+        }
+        let honest = l.reserve(ip(100), t).unwrap();
+        let wrong = l.reserve(ip(101), t).unwrap();
+        wrong.fail(t);
+        assert!(l.reserve(ip(102), t).is_err());
+        honest.succeed();
+        assert!(l.reserve(ip(102), t).is_ok());
+    }
+
+    #[test]
+    fn dropped_attempt_locks_from_the_present_not_from_the_reservation() {
+        // Réservé il y a 10 min : le blocage part de maintenant, pas d'il y a 10 min.
+        let past = Instant::now().checked_sub(10 * MIN).expect("horloge");
+        let l = Limiter::new();
+        for _ in 0..5 {
+            drop(l.reserve(ip(1), past).unwrap());
+        }
+        assert!(l.reserve(ip(1), past + 20 * MIN).is_err());
     }
 
     #[test]
