@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
+use crate::auth::Credentials;
+
 /// Adresse d'écoute (`CUISINEHUB_ADDR`).
 pub const ADDR_VAR: &str = "CUISINEHUB_ADDR";
 /// Chemin du fichier SQLite (`CUISINEHUB_DB`).
@@ -14,12 +16,16 @@ const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIE
 const DEFAULT_DB: &str = "/data/cuisinehub.db";
 
 /// Réglages du serveur.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Adresse et port d'écoute.
     pub addr: SocketAddr,
     /// Fichier de la base SQLite.
     pub db_path: PathBuf,
+    /// Compte unique (jamais affiché par `Debug`).
+    pub credentials: Credentials,
+    /// Avertissements de démarrage à journaliser (ex. mot de passe en clair).
+    pub warnings: Vec<String>,
 }
 
 impl Config {
@@ -36,29 +42,53 @@ impl Config {
     /// # Errors
     /// Si une variable est présente mais invalide.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
-        let addr = match lookup(ADDR_VAR).filter(|v| !v.trim().is_empty()) {
-            Some(raw) => raw.trim().parse().with_context(|| {
-                format!("{ADDR_VAR} invalide : « {raw} » (attendu : 0.0.0.0:8080)")
-            })?,
-            None => DEFAULT_ADDR,
-        };
+        let addr = addr_from_lookup(&lookup)?;
         let db_path = lookup(DB_VAR)
             .filter(|v| !v.trim().is_empty())
             .map_or_else(|| PathBuf::from(DEFAULT_DB), PathBuf::from);
-        Ok(Self { addr, db_path })
+        let (credentials, warnings) = Credentials::from_lookup(&lookup)?;
+        Ok(Self {
+            addr,
+            db_path,
+            credentials,
+            warnings,
+        })
+    }
+
+    /// Adresse à sonder, lue seule dans l'environnement : la sonde `healthcheck` ne doit pas
+    /// exiger le compte.
+    ///
+    /// # Errors
+    /// Si `CUISINEHUB_ADDR` est présente mais invalide.
+    pub fn probe_addr_from_env() -> Result<SocketAddr> {
+        addr_from_lookup(&|key| std::env::var(key).ok()).map(probe_target)
     }
 
     /// Adresse à sonder depuis le conteneur : une écoute sur toutes les interfaces se joint
     /// en local.
     #[must_use]
     pub fn probe_addr(&self) -> SocketAddr {
-        let ip = match self.addr.ip() {
-            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            ip => ip,
-        };
-        SocketAddr::new(ip, self.addr.port())
+        probe_target(self.addr)
     }
+}
+
+fn addr_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<SocketAddr> {
+    match lookup(ADDR_VAR).filter(|v| !v.trim().is_empty()) {
+        Some(raw) => raw
+            .trim()
+            .parse()
+            .with_context(|| format!("{ADDR_VAR} invalide : « {raw} » (attendu : 0.0.0.0:8080)")),
+        None => Ok(DEFAULT_ADDR),
+    }
+}
+
+fn probe_target(addr: SocketAddr) -> SocketAddr {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, addr.port())
 }
 
 #[cfg(test)]
@@ -70,7 +100,34 @@ mod tests {
             vars.iter()
                 .find(|(k, _)| *k == key)
                 .map(|(_, v)| (*v).to_owned())
+                .or_else(|| match key {
+                    "CUISINEHUB_USER" => Some("marie".to_owned()),
+                    "CUISINEHUB_PASSWORD" => Some("secret".to_owned()),
+                    _ => None,
+                })
         })
+    }
+
+    #[test]
+    fn debug_hides_the_account() {
+        let c = config(&[("CUISINEHUB_USER", "identifiant-unique")]).expect("config");
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("identifiant-unique") && !shown.contains("$argon2id"));
+    }
+
+    #[test]
+    fn config_refuses_to_start_without_account() {
+        let err = Config::from_lookup(|_| None).expect_err("sans compte");
+        assert!(err.to_string().contains("CUISINEHUB_USER"));
+    }
+
+    #[test]
+    fn probe_address_needs_no_account() {
+        // L'environnement du test ne définit pas CUISINEHUB_ADDR : défaut conteneur.
+        let addr = addr_from_lookup(&|_| None)
+            .map(probe_target)
+            .expect("adresse");
+        assert_eq!(addr, "127.0.0.1:8080".parse().expect("adresse"));
     }
 
     #[test]

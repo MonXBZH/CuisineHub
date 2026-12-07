@@ -3,6 +3,7 @@
 //! Squelette de déploiement : configuration, base, santé. Les routes métier (stock, recettes,
 //! planning, courses) arrivent en phase 2, sur la logique de `cuisine-core`.
 
+pub mod auth;
 mod config;
 mod db;
 mod health;

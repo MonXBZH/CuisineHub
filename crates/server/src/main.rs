@@ -3,16 +3,21 @@
 
 use std::io::IsTerminal;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use cuisinehub_server::auth::hash_password;
 use cuisinehub_server::{Config, Database, app, probe};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config = Config::from_env()?;
-    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
-        return probe(config.probe_addr());
+    // Ces sous-commandes passent avant la lecture du compte : la sonde Docker (toutes les 30 s)
+    // ne doit ni l'exiger ni hacher un mot de passe.
+    match std::env::args().nth(1).as_deref() {
+        Some("healthcheck") => return probe(Config::probe_addr_from_env()?),
+        Some("hash-password") => return print_password_hash(),
+        _ => {}
     }
+    let config = Config::from_env()?;
 
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
@@ -20,6 +25,9 @@ async fn main() -> Result<()> {
         .with_ansi(std::io::stdout().is_terminal())
         .init();
 
+    for warning in &config.warnings {
+        tracing::warn!("{warning}");
+    }
     let db = Database::open(&config.db_path)?;
     let listener = tokio::net::TcpListener::bind(config.addr)
         .await
@@ -36,6 +44,29 @@ async fn main() -> Result<()> {
         .await
         .context("serveur HTTP")?;
     tracing::info!("CuisineHub arrêté");
+    Ok(())
+}
+
+/// Demande le mot de passe deux fois et imprime son empreinte argon2id (seule, sur stdout).
+fn print_password_hash() -> Result<()> {
+    let (first, second) = if std::io::stdin().is_terminal() {
+        (
+            rpassword::prompt_password("Mot de passe : ")?,
+            rpassword::prompt_password("Encore une fois : ")?,
+        )
+    } else {
+        // Sans terminal (tube, `docker run` sans -t), rpassword lirait /dev/tty : on lit stdin.
+        let mut lines = std::io::stdin().lines();
+        let mut next = || lines.next().transpose().map(Option::unwrap_or_default);
+        (next()?, next()?)
+    };
+    if first.is_empty() {
+        bail!("le mot de passe ne peut pas être vide");
+    }
+    if first != second {
+        bail!("les deux saisies sont différentes");
+    }
+    println!("{}", hash_password(&first)?);
     Ok(())
 }
 

@@ -1,0 +1,253 @@
+//! Compte unique lu dans l'environnement ; seule une empreinte argon2id est conservée.
+
+use std::sync::OnceLock;
+
+use anyhow::{Result, anyhow, bail};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use argon2::{ARGON2ID_IDENT, Argon2, Params, PasswordHash};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use super::Secret;
+
+/// Identifiant du compte (`CUISINEHUB_USER`).
+pub const USER_VAR: &str = "CUISINEHUB_USER";
+/// Empreinte argon2id au format PHC (`CUISINEHUB_PASSWORD_HASH`).
+pub const HASH_VAR: &str = "CUISINEHUB_PASSWORD_HASH";
+/// Mot de passe en clair, accepté seulement sans empreinte (`CUISINEHUB_PASSWORD`).
+pub const PASSWORD_VAR: &str = "CUISINEHUB_PASSWORD";
+
+/// D'où vient le mot de passe configuré.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordSource {
+    /// Empreinte fournie (recommandé).
+    Hash,
+    /// Mot de passe en clair, haché au démarrage.
+    Plaintext,
+}
+
+/// Le compte unique du hub.
+#[derive(Debug, Clone)]
+pub struct Credentials {
+    user: Secret,
+    phc: Secret,
+    source: PasswordSource,
+}
+
+/// Hache `password` en argon2id (paramètres par défaut de la crate), au format PHC.
+///
+/// # Errors
+/// Si le générateur aléatoire ou le calcul échoue.
+pub fn hash_password(password: &str) -> Result<String> {
+    let hash: PasswordHash = Argon2::default()
+        .hash_password(password.as_bytes())
+        .map_err(|e| anyhow!("calcul de l'empreinte impossible : {e}"))?;
+    Ok(hash.to_string())
+}
+
+/// Empreinte factice, calculée une fois : un mauvais identifiant coûte le même temps qu'un bon.
+fn dummy_phc() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| hash_password("cuisinehub-dummy").expect("empreinte factice"))
+}
+
+fn non_blank(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.trim().is_empty())
+}
+
+fn validate_phc(raw: &str) -> Result<()> {
+    let unreadable = || {
+        anyhow!(
+            "{HASH_VAR} : empreinte illisible (attendu : $argon2id$v=19$m=…,t=…,p=…$sel$empreinte). \
+             Dans un fichier .env, entoure-la de guillemets simples ; dans un compose, double les « $ »."
+        )
+    };
+    let parsed = PasswordHash::new(raw).map_err(|_| unreadable())?;
+    let complete = parsed.algorithm == ARGON2ID_IDENT
+        && parsed.salt.is_some()
+        && parsed.hash.is_some()
+        && Params::try_from(&parsed).is_ok();
+    if complete { Ok(()) } else { Err(unreadable()) }
+}
+
+impl Credentials {
+    /// Lit le compte via `lookup`. Le `Vec` renvoyé contient les avertissements à journaliser.
+    ///
+    /// # Errors
+    /// Si l'identifiant ou le mot de passe manque, ou si l'empreinte est illisible.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<(Self, Vec<String>)> {
+        let Some(user) = non_blank(lookup(USER_VAR)) else {
+            bail!("{USER_VAR} est obligatoire : pose l'identifiant du compte, puis {HASH_VAR}");
+        };
+        let hash = non_blank(lookup(HASH_VAR)).map(|h| h.trim().to_owned());
+        let plain = non_blank(lookup(PASSWORD_VAR));
+        let mut warnings = Vec::new();
+        let (phc, source) = match (hash, plain) {
+            (Some(hash), plain) => {
+                validate_phc(&hash)?;
+                if plain.is_some() {
+                    warnings.push(format!("{PASSWORD_VAR} ignoré, retire-le"));
+                }
+                (hash, PasswordSource::Hash)
+            }
+            (None, Some(plain)) => {
+                warnings.push(format!(
+                    "mot de passe en clair dans l'environnement, utilise {HASH_VAR}"
+                ));
+                (hash_password(&plain)?, PasswordSource::Plaintext)
+            }
+            (None, None) => bail!(
+                "{HASH_VAR} manquant : pose l'empreinte du mot de passe \
+                 (génère-la avec la commande `hash-password`), ou {PASSWORD_VAR} pour un essai"
+            ),
+        };
+        let credentials = Self {
+            user: Secret::new(user),
+            phc: Secret::new(phc),
+            source,
+        };
+        Ok((credentials, warnings))
+    }
+
+    /// Vérifie le couple ; fait toujours un calcul argon2 (bloquant : à lancer hors du runtime).
+    #[must_use]
+    pub fn verify(&self, user: &str, password: &str) -> bool {
+        let user_ok: bool = self.user.expose().as_bytes().ct_eq(user.as_bytes()).into();
+        let phc = if user_ok {
+            self.phc.expose()
+        } else {
+            dummy_phc()
+        };
+        let password_ok = Argon2::default()
+            .verify_password(password.as_bytes(), phc)
+            .is_ok();
+        user_ok && password_ok
+    }
+
+    /// SHA-256 de l'identifiant, d'un octet nul et de l'empreinte : change avec le compte.
+    #[must_use]
+    pub fn fingerprint(&self) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(self.user.expose().as_bytes())
+            .chain_update([0])
+            .chain_update(self.phc.expose().as_bytes())
+            .finalize()
+            .into()
+    }
+
+    /// Origine du mot de passe configuré.
+    #[must_use]
+    pub fn source(&self) -> PasswordSource {
+        self.source
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn creds(vars: &[(&str, &str)]) -> Result<(Credentials, Vec<String>)> {
+        Credentials::from_lookup(|key| {
+            vars.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_owned())
+        })
+    }
+
+    fn hash_of(password: &str) -> String {
+        hash_password(password).expect("hash")
+    }
+
+    #[test]
+    fn missing_user_refuses_to_start() {
+        let err = creds(&[(PASSWORD_VAR, "x")]).expect_err("sans identifiant");
+        assert!(err.to_string().contains(USER_VAR));
+        let blank = creds(&[(USER_VAR, "  "), (PASSWORD_VAR, "x")]).expect_err("vide");
+        assert!(blank.to_string().contains(USER_VAR));
+    }
+
+    #[test]
+    fn missing_password_refuses_to_start() {
+        let err = creds(&[(USER_VAR, "marie")]).expect_err("sans mot de passe");
+        let msg = err.to_string();
+        assert!(msg.contains(HASH_VAR) && msg.contains(PASSWORD_VAR));
+        assert!(msg.contains("hash-password"));
+    }
+
+    #[test]
+    fn hash_wins_over_plaintext() {
+        let hash = hash_of("secret");
+        let (c, warnings) = creds(&[
+            (USER_VAR, "marie"),
+            (HASH_VAR, &hash),
+            (PASSWORD_VAR, "autre"),
+        ])
+        .expect("démarre");
+        assert_eq!(c.source(), PasswordSource::Hash);
+        assert!(warnings.iter().any(|w| w.contains(PASSWORD_VAR)));
+        assert!(c.verify("marie", "secret"));
+        assert!(!c.verify("marie", "autre"));
+    }
+
+    #[test]
+    fn plaintext_is_accepted_with_warning() {
+        let (c, warnings) =
+            creds(&[(USER_VAR, "marie"), (PASSWORD_VAR, "secret")]).expect("démarre");
+        assert_eq!(c.source(), PasswordSource::Plaintext);
+        assert!(warnings.iter().any(|w| w.contains("mot de passe en clair")));
+        assert!(c.verify("marie", "secret"));
+    }
+
+    #[test]
+    fn mangled_hash_refuses_to_start() {
+        for bad in [
+            "$argon2id",
+            "argon2id$v=19",
+            "$argon2id$v=19$m=19456,t=2,p=1",
+            "=19$m",
+            "$argon2i$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+        ] {
+            let err = creds(&[
+                (USER_VAR, "marie"),
+                (HASH_VAR, bad),
+                (PASSWORD_VAR, "secret"),
+            ])
+            .expect_err(bad);
+            assert!(err.to_string().contains("empreinte illisible"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn verify_accepts_right_and_rejects_wrong() {
+        let hash = hash_of("secret");
+        let (c, _) = creds(&[(USER_VAR, "marie"), (HASH_VAR, &hash)]).expect("démarre");
+        assert!(c.verify("marie", "secret"));
+        assert!(!c.verify("marie", "faux"));
+        assert!(!c.verify("paul", "secret"));
+        assert!(!c.verify("", "secret"));
+        assert!(!c.verify("marie", ""));
+    }
+
+    #[test]
+    fn debug_never_shows_secrets() {
+        let hash = hash_of("motdepasse-unique");
+        let (c, _) = creds(&[(USER_VAR, "identifiant-unique"), (HASH_VAR, &hash)]).expect("ok");
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("identifiant-unique"));
+        assert!(!shown.contains("motdepasse-unique"));
+        assert!(!shown.contains("$argon2id"));
+    }
+
+    #[test]
+    fn fingerprint_changes_with_password_not_with_restart() {
+        let (h1, h2) = (hash_of("un"), hash_of("deux"));
+        let fp = |hash: &str| {
+            creds(&[(USER_VAR, "marie"), (HASH_VAR, hash)])
+                .expect("ok")
+                .0
+                .fingerprint()
+        };
+        assert_eq!(fp(&h1), fp(&h1));
+        assert_ne!(fp(&h1), fp(&h2));
+    }
+}
