@@ -100,10 +100,13 @@ des `$`, que Docker Compose interprète comme des variables (voir §7, point à 
   supprimées au démarrage et à la connexion.
 - **Changer le mot de passe déconnecte tous les appareils** : la base garde une empreinte (SHA-256) de
   l'identifiant et de la **chaîne PHC argon2** configurée — jamais du mot de passe lui-même ; au démarrage, si elle a
-  changé, toutes les sessions sont effacées. En mode « mot de passe en clair », le serveur calcule une empreinte
-  argon2 au démarrage et ne travaille qu'avec elle ; le clair n'est jamais écrit en base, mais la variable
-  reste dans l'environnement du processus (et dans `docker inspect`) : c'est une raison de recommander l'empreinte. (Le sel étant aléatoire, chaque redémarrage en mode clair déconnecte tous les appareils :
-  une raison de plus de passer à l'empreinte.)
+  changé, toutes les sessions sont effacées.
+- En mode « mot de passe en clair », le serveur calcule une empreinte argon2 au démarrage et ne travaille qu'avec
+  elle ; le clair n'est jamais écrit en base, mais la variable reste dans l'environnement du processus (et dans
+  `docker inspect`) : c'est une raison de recommander l'empreinte. Le sel étant aléatoire, chaque redémarrage en
+  mode clair déconnecte tous les appareils : une raison de plus de passer à l'empreinte.
+- Une nouvelle connexion **révoque l'ancienne session** du cookie présenté, dans la même tâche que la création.
+- Les coûts argon2 de l'empreinte sont bornés au démarrage (m ≤ 262 144 Kio, t ≤ 16, p ≤ 8) ; au-delà, refus.
 - « Se déconnecter » (`POST /logout`) supprime la session de l'appareil courant.
 
 ### 5.4 Protection des routes
@@ -117,7 +120,8 @@ des `$`, que Docker Compose interprète comme des variables (voir §7, point à 
   en-tête `Origin` égal à l'origine publique (`https://` + `Host`) ; à défaut d'`Origin`, `Sec-Fetch-Site: same-origin`
   est accepté ; sinon 403.
 - En-têtes sur la page de connexion et les pages protégées : `Cache-Control: no-store`,
-  `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `Referrer-Policy: same-origin` (`no-referrer` ferait envoyer `Origin: null` sur un POST de formulaire),
+  `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'`,
+  `Referrer-Policy: same-origin` (`no-referrer` ferait envoyer `Origin: null` sur un POST de formulaire),
   `X-Content-Type-Options: nosniff`. Le HSTS est posé par le RP.
 
 ### 5.4 bis Réseau : le RP seul

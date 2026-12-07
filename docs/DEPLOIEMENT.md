@@ -112,8 +112,9 @@ Un seul compte pour le foyer, posé par variables d'environnement.
      sur `127.0.0.1`).
    - **NPM sur une autre VM/LXC du même Proxmox** : `CUISINEHUB_BIND` = IP interne de la machine CuisineHub,
      `CUISINEHUB_TRUSTED_PROXY` = IP de la VM/LXC NPM.
-   - NPM doit transmettre l'hôte avec le port si HTTPS n'est pas sur 443 (en-tête `Host: domaine:port`), sinon
-     `Origin` ≠ `https://Host` et la connexion répond 403.
+
+   Dans les deux cas, NPM doit transmettre l'hôte avec le port si HTTPS n'est pas sur 443 (en-tête
+   `Host: domaine:port`), sinon `Origin` ≠ `https://Host` et la connexion répond 403.
 5. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
    - laisser la variable vide, se connecter une fois via NPM Plus, puis lire le journal : la ligne `warn`
      « connexion refusée : ni proxy HTTPS ni local » porte `ip=<adresse du pair>` : c'est l'adresse à poser ;
