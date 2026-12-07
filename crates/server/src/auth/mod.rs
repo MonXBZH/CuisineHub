@@ -3,6 +3,7 @@
 mod client;
 mod credentials;
 mod guard;
+mod known_clients;
 mod limiter;
 mod pages;
 mod routes;
@@ -14,7 +15,10 @@ pub use credentials::{
     Credentials, HASH_VAR, MIN_PASSWORD_CHARS, PASSWORD_VAR, PasswordSource, USER_VAR,
     check_password_length, hash_password,
 };
-pub use limiter::{Attempt, GLOBAL_MAX, LOCK, Limiter, PER_IP_MAX, WINDOW};
+pub use known_clients::load_known_clients;
+pub use limiter::{
+    Attempt, GLOBAL_MAX, KNOWN_KEYS_MAX, LOCK, Limiter, PER_IP_MAX, Refusal, WINDOW,
+};
 pub use secret::Secret;
 pub use sessions::{
     ABSOLUTE_SECS, SLIDING_SECS, SessionToken, TOUCH_EVERY_SECS, create, create_replacing,

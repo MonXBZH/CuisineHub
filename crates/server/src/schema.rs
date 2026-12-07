@@ -4,7 +4,8 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, TransactionBehavior};
 
 /// Étapes de migration : l'élément `i` fait passer la base de la version `i` à `i + 1`.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE sessions (
         token_hash   BLOB PRIMARY KEY,
         created_at   INTEGER NOT NULL,
@@ -15,7 +16,14 @@ const MIGRATIONS: &[&str] = &["
         key   TEXT PRIMARY KEY,
         value BLOB NOT NULL
     );
-"];
+",
+    "
+    CREATE TABLE known_clients (
+        key          TEXT PRIMARY KEY,
+        last_success INTEGER NOT NULL
+    );
+",
+];
 
 /// Amène la base à la dernière version du schéma, en une seule transaction.
 ///
@@ -64,12 +72,29 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_gets_version_1() {
+    fn fresh_database_gets_the_latest_version() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 1);
+        assert_eq!(version(&conn), 2);
         assert!(has_table(&conn, "sessions"));
         assert!(has_table(&conn, "auth_meta"));
+        assert!(has_table(&conn, "known_clients"));
+    }
+
+    #[test]
+    fn version_1_database_is_upgraded_and_keeps_its_data() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute("INSERT INTO auth_meta (key, value) VALUES ('k', x'01')", [])
+            .unwrap();
+        migrate(&mut conn).unwrap();
+        assert_eq!(version(&conn), 2);
+        assert!(has_table(&conn, "known_clients"));
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM auth_meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
     }
 
     #[test]
@@ -77,7 +102,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 1);
+        assert_eq!(version(&conn), 2);
     }
 
     #[test]
@@ -86,7 +111,7 @@ mod tests {
         let path = dir.path().join("neuve.db");
         let db = crate::Database::open(&path).unwrap();
         db.with_conn(|c| {
-            assert_eq!(version(c), 1);
+            assert_eq!(version(c), 2);
             assert!(has_table(c, "sessions"));
             c.execute("INSERT INTO auth_meta (key, value) VALUES ('k', x'01')", [])?;
             Ok(())
@@ -96,7 +121,7 @@ mod tests {
         let again = crate::Database::open(&path).unwrap();
         again
             .with_conn(|c| {
-                assert_eq!(version(c), 1);
+                assert_eq!(version(c), 2);
                 let kept: i64 = c.query_row("SELECT COUNT(*) FROM auth_meta", [], |r| r.get(0))?;
                 assert_eq!(kept, 1, "la réouverture ne refait aucune migration");
                 Ok(())

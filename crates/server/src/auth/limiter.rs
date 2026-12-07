@@ -15,7 +15,7 @@ pub const WINDOW: Duration = Duration::from_mins(15);
 /// Durée du blocage une fois la limite atteinte.
 pub const LOCK: Duration = Duration::from_mins(15);
 /// Clés (IPv4 ou /64) ayant réussi une connexion, exemptées du verrou global.
-const KNOWN_KEYS_MAX: usize = 32;
+pub const KNOWN_KEYS_MAX: usize = 32;
 /// Intervalle minimal entre deux balayages complets de la table.
 const SWEEP_EVERY: Duration = Duration::from_mins(1);
 
@@ -76,8 +76,7 @@ impl Bucket {
 struct State {
     per_ip: HashMap<IpAddr, Bucket>,
     global: Bucket,
-    /// Clés ayant réussi une connexion, la plus ancienne en tête.
-    // shortcut: liste perdue au redémarrage, à persister si le blocage global devient fréquent.
+    /// Clés ayant réussi une connexion, la plus ancienne en tête (persistées dans `known_clients`).
     known: VecDeque<IpAddr>,
     last_sweep: Option<Instant>,
 }
@@ -97,11 +96,20 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 /// Clé de comptage : IPv4 telle quelle (y compris mappée), IPv6 ramenée à son /64
 /// (un abonné en possède au moins un et change d'adresse à volonté).
-fn client_key(ip: IpAddr) -> IpAddr {
+pub(super) fn client_key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6((v6.to_bits() & (!0u128 << 64)).into()),
         IpAddr::V4(v4) => IpAddr::V4(v4),
     }
+}
+
+/// Refus d'un essai : attente restante et cause.
+#[derive(Debug, Clone, Copy)]
+pub struct Refusal {
+    /// Blocage restant avant le prochain essai possible.
+    pub wait: Duration,
+    /// Le filet global s'applique à cette requête (une clé connue y échappe).
+    pub global: bool,
 }
 
 impl Limiter {
@@ -111,12 +119,25 @@ impl Limiter {
         Self::default()
     }
 
+    /// Limiteur dont les clés connues viennent de la base (la plus ancienne en tête).
+    #[must_use]
+    pub fn with_known(keys: impl IntoIterator<Item = IpAddr>) -> Self {
+        let known = keys.into_iter().map(client_key).collect::<VecDeque<_>>();
+        let skip = known.len().saturating_sub(KNOWN_KEYS_MAX);
+        Self {
+            state: Arc::new(Mutex::new(State {
+                known: known.into_iter().skip(skip).collect(),
+                ..State::default()
+            })),
+        }
+    }
+
     /// Réserve un essai avant la vérification du mot de passe.
     ///
     /// # Errors
-    /// `Err(durée)` : blocage restant avant le prochain essai possible.
-    pub fn reserve(&self, ip: IpAddr, now: Instant) -> Result<Attempt, Duration> {
-        let ip = client_key(ip);
+    /// `Err(refus)` : blocage restant avant le prochain essai possible, et sa cause.
+    pub fn reserve(&self, visitor: IpAddr, now: Instant) -> Result<Attempt, Refusal> {
+        let ip = client_key(visitor);
         let mut state = lock(&self.state);
         // shortcut: balayage complet au plus 1×/min, mémoire bornée par le débit d'IP sur 15 min.
         if state
@@ -140,6 +161,7 @@ impl Limiter {
             state.global.wait(now, GLOBAL_MAX)
         };
         if let Some(wait) = ip_wait.max(global_wait) {
+            let global = global_wait.is_some();
             if state
                 .per_ip
                 .get(&ip)
@@ -147,7 +169,7 @@ impl Limiter {
             {
                 state.per_ip.remove(&ip);
             }
-            return Err(wait);
+            return Err(Refusal { wait, global });
         }
         state.global.attempts.push_back(now);
         if let Some(b) = state.per_ip.get_mut(&ip) {
@@ -156,34 +178,41 @@ impl Limiter {
         Ok(Attempt {
             state: Arc::clone(&self.state),
             ip,
+            visitor,
             reserved: now,
             done: false,
         })
-    }
-
-    /// Le filet global bloque-t-il toutes les IP ? (pour le journal des refus)
-    #[must_use]
-    pub fn global_locked(&self, now: Instant) -> bool {
-        let mut state = lock(&self.state);
-        state.global.purge(now);
-        state.global.wait(now, GLOBAL_MAX).is_some()
     }
 
     #[cfg(test)]
     fn tracked_ips(&self) -> usize {
         lock(&self.state).per_ip.len()
     }
+
+    #[cfg(test)]
+    fn locked_until(&self, ip: IpAddr) -> Option<Instant> {
+        lock(&self.state).per_ip.get(&client_key(ip))?.locked_until
+    }
 }
 
 /// Essai réservé ; abandonné sans appel, il compte comme un échec.
 pub struct Attempt {
     state: Arc<Mutex<State>>,
+    /// Clé de comptage (IPv4, ou /64 en IPv6).
     ip: IpAddr,
+    /// Adresse réelle du visiteur, pour le journal.
+    visitor: IpAddr,
     reserved: Instant,
     done: bool,
 }
 
 impl Attempt {
+    /// Clé de comptage de ce visiteur (celle des clés connues).
+    #[must_use]
+    pub fn key(&self) -> IpAddr {
+        self.ip
+    }
+
     /// Le mot de passe était bon : l'essai est rendu.
     pub fn succeed(mut self) {
         self.done = true;
@@ -219,7 +248,7 @@ impl Attempt {
 impl Drop for Attempt {
     fn drop(&mut self) {
         if !self.done {
-            tracing::warn!(ip = %self.ip, "essai abandonné");
+            tracing::warn!(ip = %self.visitor, "essai abandonné");
             // shortcut: horloge lue ici (Drop n'a pas de paramètre), seul écart à « temps passé en paramètre ».
             self.record_failure(Instant::now());
         }
@@ -253,7 +282,7 @@ mod tests {
     fn five_failures_lock_the_ip() {
         let (l, t) = (Limiter::new(), Instant::now());
         fail_n(&l, ip(1), 5, t);
-        let wait = l.reserve(ip(1), t).err().unwrap();
+        let wait = l.reserve(ip(1), t).err().unwrap().wait;
         assert!(wait > 14 * MIN && wait <= 15 * MIN);
         assert!(l.reserve(ip(2), t).is_ok());
     }
@@ -317,16 +346,16 @@ mod tests {
 
     #[test]
     fn dropped_attempt_locks_from_the_present_not_from_the_reservation() {
-        // Réservé il y a 10 min : le blocage part de maintenant, pas d'il y a 10 min.
-        // Sans 10 min de démarrage de l'horloge monotone, l'instant passé n'existe pas : rien à vérifier.
-        let Some(past) = Instant::now().checked_sub(10 * MIN) else {
-            return;
-        };
-        let l = Limiter::new();
-        for _ in 0..5 {
-            drop(l.reserve(ip(1), past).unwrap());
-        }
-        assert!(l.reserve(ip(1), past + 20 * MIN).is_err());
+        // Réservé à t0, abandonné 20 ms plus tard : le blocage part de l'abandon, pas de la réservation.
+        let (l, t0) = (Limiter::new(), Instant::now());
+        let held: Vec<_> = (0..5).map(|_| l.reserve(ip(1), t0).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(20));
+        drop(held);
+        let until = l.locked_until(ip(1)).expect("bloquée");
+        assert!(
+            until >= t0 + Duration::from_millis(20) + LOCK,
+            "daté de la réservation"
+        );
     }
 
     /// Verrouille le filet global avec 50 échecs d'IP sans rapport.
@@ -351,8 +380,38 @@ mod tests {
         let (l, t) = (Limiter::new(), Instant::now());
         l.reserve(ip(1), t).unwrap().succeed();
         lock_global(&l, t);
-        assert!(l.global_locked(t));
+        assert!(l.reserve(ip(2), t).err().unwrap().global);
         assert!(l.reserve(ip(1), t).is_ok());
+    }
+
+    #[test]
+    fn refusal_names_the_global_lock_only_when_it_applies() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        l.reserve(ip(1), t).unwrap().succeed();
+        lock_global(&l, t);
+        fail_n(&l, ip(1), 5, t);
+        let own = l.reserve(ip(1), t).err().unwrap();
+        assert!(!own.global, "clé connue : bloquée par sa propre limite");
+        assert!(l.reserve(ip(2), t).err().unwrap().global);
+    }
+
+    #[test]
+    fn known_keys_loaded_at_startup_pass_the_global_lock() {
+        let (l, t) = (Limiter::with_known([ip(1)]), Instant::now());
+        lock_global(&l, t);
+        assert!(l.reserve(ip(1), t).is_ok());
+        assert!(l.reserve(ip(2), t).is_err());
+    }
+
+    #[test]
+    fn attempt_keeps_the_real_visitor_next_to_the_key() {
+        let l = Limiter::new();
+        let host = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 7));
+        let attempt = l.reserve(host, Instant::now()).unwrap();
+        assert_eq!(attempt.visitor, host);
+        assert_eq!(attempt.key(), client_key(host));
+        assert_ne!(attempt.key(), host);
+        attempt.succeed();
     }
 
     #[test]

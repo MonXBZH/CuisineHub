@@ -1,11 +1,13 @@
 //! Magasin de sessions SQLite : seul le hachage du jeton est stocké.
 
 use std::fmt::Write as _;
+use std::net::IpAddr;
 
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
+use super::known_clients;
 use super::secret::Secret;
 use crate::db::Database;
 
@@ -49,11 +51,11 @@ impl SessionToken {
 /// # Errors
 /// Si le hasard système ou la base échoue.
 pub fn create(db: &Database, now: i64) -> Result<SessionToken> {
-    create_replacing(db, None, now)
+    create_replacing(db, None, now, None)
 }
 
 /// Crée une session et supprime `previous` dans la même transaction : si la création échoue,
-/// l'ancienne session survit.
+/// l'ancienne session survit. `client` (clé du limiteur) est mémorisé dans la même transaction.
 ///
 /// # Errors
 /// Si le hasard système ou la base échoue.
@@ -61,6 +63,7 @@ pub fn create_replacing(
     db: &Database,
     previous: Option<&SessionToken>,
     now: i64,
+    client: Option<IpAddr>,
 ) -> Result<SessionToken> {
     let mut bytes = [0_u8; TOKEN_BYTES];
     getrandom::fill(&mut bytes).map_err(|e| anyhow!("hasard système indisponible : {e}"))?;
@@ -80,6 +83,9 @@ pub fn create_replacing(
             params![token.key(), now, now + SLIDING_SECS],
         )
         .context("création de la session")?;
+        if let Some(key) = client {
+            known_clients::remember(&tx, key, now)?;
+        }
         tx.commit().context("validation de la transaction")
     })?;
     Ok(token)

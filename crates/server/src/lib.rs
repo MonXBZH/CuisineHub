@@ -47,9 +47,14 @@ impl FromRef<AppState> for Database {
 
 /// Application HTTP complète : `/health` libre, tout le reste derrière la connexion.
 pub fn app(db: Database, config: &Config) -> Router {
+    // Liste illisible : on repart vide, ce qui reste le choix prudent (moins d'exemptions).
+    let known = auth::load_known_clients(&db).unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "clients connus illisibles : liste vide");
+        Vec::new()
+    });
     let state = AppState {
         db,
-        auth: Arc::new(AuthState::new(config)),
+        auth: Arc::new(AuthState::new(config, known)),
     };
     Router::new()
         .route("/health", get(health::health))

@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{ConnectInfo, Request, State};
@@ -9,11 +10,15 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 
+use super::client::first_time;
 use super::{ClientInfo, SessionToken, client_info, may_log_in, same_origin, validate};
 use crate::AppState;
 
 /// Nom du cookie de session (`__Host-` : `Secure`, `Path=/`, sans `Domain`).
 pub const COOKIE_NAME: &str = "__Host-cuisinehub_session";
+
+/// Le refus de session hors proxy n'est signalé en `warn` qu'une fois par processus (inondation).
+static WARNED_SESSION_REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// Secondes Unix actuelles (l'horloge n'est lue que dans la couche HTTP).
 #[must_use]
@@ -107,7 +112,11 @@ pub async fn require_session(
     // Même règle que `/login` : une session ne se présente ni en HTTP clair ni hors du proxy.
     let info = client_info(peer, req.headers(), state.auth.trusted_proxy.as_ref());
     if !may_log_in(&info) {
-        tracing::warn!(ip = %info.ip, "session refusée : ni proxy HTTPS ni local");
+        if first_time(&WARNED_SESSION_REFUSED) {
+            tracing::warn!(ip = %info.ip, "session refusée : ni proxy HTTPS ni local (les suivantes en debug)");
+        } else {
+            tracing::debug!(ip = %info.ip, "session refusée : ni proxy HTTPS ni local");
+        }
         return StatusCode::FORBIDDEN.into_response();
     }
     let db = state.db.clone();

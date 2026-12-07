@@ -1,6 +1,6 @@
 //! Routes de connexion, déconnexion et page d'accueil, avec les en-têtes de sécurité.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,8 @@ use zeroize::Zeroizing;
 use super::guard::{COOKIE_NAME, blocking_outcome, require_session, session_token, unix_now};
 use super::pages::{home_page, login_page};
 use super::{
-    ClientInfo, Credentials, Limiter, SessionToken, TrustedProxy, client_info, create_replacing,
-    may_log_in, purge_expired, revoke, safe_next, same_origin,
+    ClientInfo, Credentials, Limiter, Refusal, SessionToken, TrustedProxy, client_info,
+    create_replacing, may_log_in, purge_expired, revoke, safe_next, same_origin,
 };
 use crate::{AppState, Config};
 
@@ -39,12 +39,12 @@ pub struct AuthState {
 }
 
 impl AuthState {
-    /// État initial d'après la configuration.
+    /// État initial d'après la configuration et les clients déjà connus (voir `load_known_clients`).
     #[must_use]
-    pub fn new(config: &Config) -> Self {
+    pub fn new(config: &Config, known_clients: Vec<IpAddr>) -> Self {
         Self {
             credentials: config.credentials.clone(),
-            limiter: Limiter::new(),
+            limiter: Limiter::with_known(known_clients),
             trusted_proxy: config.trusted_proxy,
             verify_slots: Arc::new(Semaphore::new(1)),
         }
@@ -158,13 +158,13 @@ async fn login_submit(
     }
     let attempt = match auth.limiter.reserve(info.ip, Instant::now()) {
         Ok(attempt) => attempt,
-        Err(wait) => {
-            let global = auth.limiter.global_locked(Instant::now());
+        Err(Refusal { wait, global }) => {
             tracing::warn!(ip = %info.ip, global, wait_secs = wait.as_secs(), "connexion bloquée");
             return refuse(StatusCode::TOO_MANY_REQUESTS, &minutes_label(wait), &next);
         }
     };
     let verified = verify_blocking(&auth, form.user, password).await;
+    let client = attempt.key();
     match verified {
         Ok(true) => attempt.succeed(),
         Ok(false) => {
@@ -174,7 +174,7 @@ async fn login_submit(
         }
         Err(status) => return status.into_response(),
     }
-    open_session(state, session_token(&headers), &next).await
+    open_session(state, session_token(&headers), client, &next).await
 }
 
 /// Vérifie le couple hors du runtime, une vérification à la fois.
@@ -201,7 +201,12 @@ async fn verify_blocking(
     })
 }
 
-async fn open_session(state: AppState, previous: Option<SessionToken>, next: &str) -> Response {
+async fn open_session(
+    state: AppState,
+    previous: Option<SessionToken>,
+    client: IpAddr,
+    next: &str,
+) -> Response {
     let db = state.db;
     let created = tokio::task::spawn_blocking(move || {
         let now = unix_now();
@@ -210,7 +215,7 @@ async fn open_session(state: AppState, previous: Option<SessionToken>, next: &st
             tracing::warn!(error = %err, "purge des sessions expirées impossible");
         }
         // L'ancienne session ne survit pas à une nouvelle connexion, sauf si la création échoue.
-        create_replacing(&db, previous.as_ref(), now)
+        create_replacing(&db, previous.as_ref(), now, Some(client))
     })
     .await;
     match blocking_outcome(created, "création de session") {
@@ -256,7 +261,7 @@ mod tests {
             _ => None,
         })
         .expect("configuration");
-        Arc::new(AuthState::new(&config))
+        Arc::new(AuthState::new(&config, Vec::new()))
     }
 
     #[tokio::test]

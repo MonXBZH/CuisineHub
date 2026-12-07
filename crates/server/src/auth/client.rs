@@ -85,7 +85,7 @@ pub struct ClientInfo {
 static WARNED_NO_FORWARDED_FOR: AtomicBool = AtomicBool::new(false);
 
 /// `true` au premier appel sur `flag`, `false` ensuite.
-fn first_time(flag: &AtomicBool) -> bool {
+pub(super) fn first_time(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::Relaxed)
 }
 
@@ -323,6 +323,20 @@ mod tests {
             assert_eq!(info.ip, "10.0.0.5".parse::<IpAddr>().expect("ip"));
             assert!(info.via_proxy);
         }
+    }
+
+    #[test]
+    fn loopback_proxy_with_forwarded_headers_is_treated_as_proxy() {
+        // NPM en `network_mode: host`, CuisineHub sur 127.0.0.1 : CUISINEHUB_TRUSTED_PROXY=127.0.0.1.
+        let loopback = TrustedProxy::parse("127.0.0.1").expect("proxy");
+        let h = headers(&[
+            ("x-forwarded-for", "203.0.113.9"),
+            ("x-forwarded-proto", "https"),
+        ]);
+        let info = client_info(peer("127.0.0.1"), &h, Some(&loopback));
+        assert!(info.via_proxy && info.https && !info.local);
+        assert_eq!(info.ip, "203.0.113.9".parse::<IpAddr>().expect("ip"));
+        assert!(may_log_in(&info));
     }
 
     #[test]

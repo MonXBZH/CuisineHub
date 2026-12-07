@@ -565,3 +565,48 @@ async fn login_page_escapes_next() {
     let html = text(response).await;
     assert!(!html.contains("<script>"), "{html}");
 }
+
+#[tokio::test]
+async fn successful_login_is_remembered_and_passes_the_global_lock_after_a_restart() {
+    let hub = hub();
+    log_in(&hub, "203.0.113.9").await;
+    let wrong = hub
+        .send(
+            PROXY_PEER,
+            login_request("203.0.113.50", USER, "faux", "%2F"),
+        )
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    let known = cuisinehub_server::auth::load_known_clients(&hub.db).expect("liste");
+    assert_eq!(
+        known,
+        vec!["203.0.113.9".parse::<std::net::IpAddr>().expect("ip")]
+    );
+
+    // « Redémarrage » : nouvelle application sur la même base, compteurs vides.
+    let restarted = Hub {
+        router: app(hub.db.clone(), config()),
+        db: hub.db.clone(),
+        _dir: tempfile::tempdir().expect("dossier"),
+    };
+    for n in 0..50 {
+        let visitor = format!("198.51.100.{n}");
+        restarted
+            .send(PROXY_PEER, login_request(&visitor, USER, "faux", "%2F"))
+            .await;
+    }
+    let stranger = restarted
+        .send(
+            PROXY_PEER,
+            login_request("192.0.2.77", USER, PASSWORD, "%2F"),
+        )
+        .await;
+    assert_eq!(stranger.status(), StatusCode::TOO_MANY_REQUESTS);
+    let known = restarted
+        .send(
+            PROXY_PEER,
+            login_request("203.0.113.9", USER, PASSWORD, "%2F"),
+        )
+        .await;
+    assert_eq!(known.status(), StatusCode::SEE_OTHER);
+}
