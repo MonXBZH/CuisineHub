@@ -30,6 +30,9 @@ impl TrustedProxy {
         let prefix = match bits {
             None => max,
             Some(b) => match b.parse::<u8>() {
+                Ok(0) => bail!(
+                    "plage trop large : « {raw} » croirait tous les pairs (préfixe 1 minimum)"
+                ),
                 Ok(n) if n <= max => n,
                 _ => bail!("longueur de préfixe invalide : « {raw} » (0 à {max})"),
             },
@@ -84,7 +87,8 @@ pub fn client_info(
             ip: peer_ip,
             https: false,
             via_proxy: false,
-            local: peer_ip.is_loopback(),
+            // Un en-tête de transfert venant de la boucle locale trahit un proxy non déclaré.
+            local: peer_ip.is_loopback() && !has_forwarding_headers(headers),
         };
     }
     // Dernière valeur : celle ajoutée par le proxy ; les précédentes viennent du visiteur.
@@ -99,6 +103,10 @@ pub fn client_info(
         via_proxy: true,
         local: false,
     }
+}
+
+fn has_forwarding_headers(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded")
 }
 
 /// Dernière valeur (séparée par virgule) de la dernière occurrence de l'en-tête.
@@ -243,6 +251,19 @@ mod tests {
     }
 
     #[test]
+    fn loopback_with_forwarding_headers_is_not_local() {
+        for (k, v) in [
+            ("x-forwarded-for", "203.0.113.7"),
+            ("forwarded", "for=203.0.113.7"),
+        ] {
+            let info = client_info(peer("127.0.0.1"), &headers(&[(k, v)]), None);
+            assert!(!info.local && !may_log_in(&info), "{k}");
+        }
+        let mapped = client_info(peer("::ffff:127.0.0.1"), &HeaderMap::new(), None);
+        assert!(mapped.local && may_log_in(&mapped));
+    }
+
+    #[test]
     fn cidr_parsing() {
         let p = proxy();
         assert!(p.contains("10.0.0.9".parse().expect("ip")));
@@ -256,6 +277,8 @@ mod tests {
         assert!(one.contains("172.18.0.1".parse().expect("ip")));
         assert!(!one.contains("172.18.0.2".parse().expect("ip")));
         for bad in [
+            "0.0.0.0/0",
+            "::/0",
             "10.0.0.0/33",
             "abc",
             "",
