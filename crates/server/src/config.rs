@@ -5,12 +5,15 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
-use crate::auth::Credentials;
+use crate::auth::{Credentials, TrustedProxy};
 
 /// Adresse d'écoute (`CUISINEHUB_ADDR`).
 pub const ADDR_VAR: &str = "CUISINEHUB_ADDR";
 /// Chemin du fichier SQLite (`CUISINEHUB_DB`).
 pub const DB_VAR: &str = "CUISINEHUB_DB";
+
+/// Adresse ou plage CIDR du reverse proxy de confiance (`CUISINEHUB_TRUSTED_PROXY`).
+pub const TRUSTED_PROXY_VAR: &str = "CUISINEHUB_TRUSTED_PROXY";
 
 const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
 const DEFAULT_DB: &str = "/data/cuisinehub.db";
@@ -24,6 +27,8 @@ pub struct Config {
     pub db_path: PathBuf,
     /// Compte unique (jamais affiché par `Debug`).
     pub credentials: Credentials,
+    /// Reverse proxy dont on croit les en-têtes `X-Forwarded-*` (absent : local seulement).
+    pub trusted_proxy: Option<TrustedProxy>,
     /// Avertissements de démarrage à journaliser (ex. mot de passe en clair).
     pub warnings: Vec<String>,
 }
@@ -46,11 +51,23 @@ impl Config {
         let db_path = lookup(DB_VAR)
             .filter(|v| !v.trim().is_empty())
             .map_or_else(|| PathBuf::from(DEFAULT_DB), PathBuf::from);
-        let (credentials, warnings) = Credentials::from_lookup(&lookup)?;
+        let (credentials, mut warnings) = Credentials::from_lookup(&lookup)?;
+        let trusted_proxy =
+            if let Some(raw) = lookup(TRUSTED_PROXY_VAR).filter(|v| !v.trim().is_empty()) {
+                let proxy = TrustedProxy::parse(&raw)
+                    .with_context(|| format!("{TRUSTED_PROXY_VAR} invalide"))?;
+                Some(proxy)
+            } else {
+                warnings.push(format!(
+                    "{TRUSTED_PROXY_VAR} absent : connexion possible seulement en local"
+                ));
+                None
+            };
         Ok(Self {
             addr,
             db_path,
             credentials,
+            trusted_proxy,
             warnings,
         })
     }
@@ -156,5 +173,16 @@ mod tests {
         assert_eq!(c.probe_addr(), "127.0.0.1:8080".parse().expect("adresse"));
         let v6 = config(&[(ADDR_VAR, "[::]:8080")]).expect("v6");
         assert_eq!(v6.probe_addr(), "[::1]:8080".parse().expect("adresse"));
+    }
+
+    #[test]
+    fn bad_trusted_proxy_refuses_to_start() {
+        let err = config(&[(TRUSTED_PROXY_VAR, "abc")]).expect_err("invalide");
+        assert!(err.to_string().contains(TRUSTED_PROXY_VAR));
+        let c = config(&[]).expect("absente");
+        assert!(c.trusted_proxy.is_none());
+        assert!(c.warnings.iter().any(|w| w.contains(TRUSTED_PROXY_VAR)));
+        let ok = config(&[(TRUSTED_PROXY_VAR, " 10.0.0.0/24 ")]).expect("valide");
+        assert!(ok.trusted_proxy.is_some());
     }
 }
