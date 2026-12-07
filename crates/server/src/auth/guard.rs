@@ -1,0 +1,89 @@
+//! Middleware : toute route protégée exige une session valable (échec = fermé).
+
+use std::fmt::Write;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Redirect, Response};
+
+use super::{SessionToken, validate};
+use crate::AppState;
+
+/// Nom du cookie de session (`__Host-` : `Secure`, `Path=/`, sans `Domain`).
+pub const COOKIE_NAME: &str = "__Host-cuisinehub_session";
+
+/// Secondes Unix actuelles (l'horloge n'est lue que dans la couche HTTP).
+#[must_use]
+pub fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// Jeton de session du cookie, s'il est présent et bien formé.
+pub fn session_token(headers: &HeaderMap) -> Option<SessionToken> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE_NAME)
+        .and_then(|(_, value)| SessionToken::parse(value))
+}
+
+/// Encodage pourcent de tout sauf les caractères non réservés.
+fn encode(raw: &str) -> String {
+    raw.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
+}
+
+fn anonymous(req: &Request) -> Response {
+    let path = req.uri().path();
+    if path == "/api" || path.starts_with("/api/") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Seul un GET peut être rejoué après la connexion.
+    let back = if req.method() == Method::GET {
+        req.uri().path_and_query().map_or(path, |pq| pq.as_str())
+    } else {
+        "/"
+    };
+    Redirect::to(&format!("/login?next={}", encode(back))).into_response()
+}
+
+fn unavailable() -> Response {
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+/// Laisse passer une session valable ; sinon 401 (API), 303 vers la connexion, ou 503 si la
+/// base ne peut pas répondre (jamais d'accès accordé par défaut).
+pub async fn require_session(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let Some(token) = session_token(req.headers()) else {
+        return anonymous(&req);
+    };
+    let db = state.db.clone();
+    let checked = tokio::task::spawn_blocking(move || validate(&db, &token, unix_now())).await;
+    match checked {
+        Ok(Ok(true)) => next.run(req).await,
+        Ok(Ok(false)) => anonymous(&req),
+        Ok(Err(err)) => {
+            tracing::error!(error = %err, "vérification de session impossible");
+            unavailable()
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "vérification de session interrompue");
+            unavailable()
+        }
+    }
+}

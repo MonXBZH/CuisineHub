@@ -1,0 +1,237 @@
+//! Routes de connexion, déconnexion et page d'accueil, avec les en-têtes de sécurité.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Form;
+use axum::Router;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{from_fn_with_state, map_response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use serde::Deserialize;
+use tokio::sync::Semaphore;
+
+use super::guard::{COOKIE_NAME, require_session, session_token, unix_now};
+use super::pages::{home_page, login_page};
+use super::{
+    ClientInfo, Credentials, Limiter, TrustedProxy, client_info, create, may_log_in, purge_expired,
+    revoke, safe_next, same_origin,
+};
+use crate::{AppState, Config};
+
+const LOGIN_BODY_LIMIT: usize = 4096;
+const COOKIE_MAX_AGE_SECS: i64 = 7_776_000;
+const COOKIE_ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
+const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'";
+const BAD_LOGIN: &str = "Identifiant ou mot de passe incorrect";
+
+/// État d'authentification partagé par les requêtes.
+pub struct AuthState {
+    credentials: Credentials,
+    limiter: Limiter,
+    trusted_proxy: Option<TrustedProxy>,
+    /// Une seule vérification argon2 à la fois (mémoire et processeur bornés).
+    verify_slots: Semaphore,
+}
+
+impl AuthState {
+    /// État initial d'après la configuration.
+    #[must_use]
+    pub fn new(config: &Config) -> Self {
+        Self {
+            credentials: config.credentials.clone(),
+            limiter: Limiter::new(),
+            trusted_proxy: config.trusted_proxy,
+            verify_slots: Semaphore::new(1),
+        }
+    }
+}
+
+/// Routes d'authentification et pages protégées (tout sauf `/health`).
+pub fn routes(state: &AppState) -> Router<AppState> {
+    let protected = Router::new()
+        .route("/", get(home))
+        .route("/logout", post(logout))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(from_fn_with_state(state.clone(), require_session));
+    Router::new()
+        .route(
+            "/login",
+            get(login_form)
+                .post(login_submit)
+                .layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT)),
+        )
+        .merge(protected)
+        .layer(map_response(security_headers))
+}
+
+async fn security_headers(mut response: Response) -> Response {
+    let h = response.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+async fn home() -> Html<String> {
+    home_page()
+}
+
+#[derive(Deserialize)]
+struct LoginQuery {
+    next: Option<String>,
+}
+
+async fn login_form(Query(query): Query<LoginQuery>) -> Html<String> {
+    login_page(None, &safe_next(query.next.as_deref()))
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    user: String,
+    password: String,
+    next: Option<String>,
+}
+
+fn refuse(status: StatusCode, message: &str, next: &str) -> Response {
+    (status, login_page(Some(message), next)).into_response()
+}
+
+fn session_cookie(value: &str, max_age: i64) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "{COOKIE_NAME}={value}; {COOKIE_ATTRIBUTES}; Max-Age={max_age}"
+    ))
+    .expect("cookie ASCII")
+}
+
+fn minutes_label(wait: Duration) -> String {
+    let minutes = wait.as_secs().div_ceil(60).max(1);
+    format!(
+        "Trop d'essais, réessaie dans {minutes} minute{}",
+        if minutes > 1 { "s" } else { "" }
+    )
+}
+
+fn origin_ok(headers: &HeaderMap, info: &ClientInfo) -> bool {
+    let ok = same_origin(headers, info);
+    if !ok {
+        tracing::warn!(ip = %info.ip, "POST refusé : origine différente ou absente");
+    }
+    ok
+}
+
+async fn login_submit(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let auth = Arc::clone(&state.auth);
+    let info = client_info(peer, &headers, auth.trusted_proxy.as_ref());
+    let next = safe_next(form.next.as_deref());
+    if !may_log_in(&info) {
+        tracing::warn!(ip = %info.ip, "connexion refusée : ni proxy HTTPS ni local");
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "Passe par l'adresse HTTPS du hub",
+            &next,
+        );
+    }
+    if !origin_ok(&headers, &info) {
+        return refuse(StatusCode::FORBIDDEN, "Requête refusée", &next);
+    }
+    let attempt = match auth.limiter.reserve(info.ip, Instant::now()) {
+        Ok(attempt) => attempt,
+        Err(wait) => {
+            let global = auth.limiter.global_locked(Instant::now());
+            tracing::warn!(ip = %info.ip, global, wait_secs = wait.as_secs(), "connexion bloquée");
+            return refuse(StatusCode::TOO_MANY_REQUESTS, &minutes_label(wait), &next);
+        }
+    };
+    let Ok(_slot) = auth.verify_slots.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let checker = Arc::clone(&auth);
+    let verified =
+        tokio::task::spawn_blocking(move || checker.credentials.verify(&form.user, &form.password))
+            .await;
+    match verified {
+        Ok(true) => attempt.succeed(),
+        Ok(false) => {
+            attempt.fail(Instant::now());
+            tracing::warn!(ip = %info.ip, "échec de connexion");
+            return refuse(StatusCode::UNAUTHORIZED, BAD_LOGIN, &next);
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "vérification du mot de passe interrompue");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    open_session(state, &next).await
+}
+
+async fn open_session(state: AppState, next: &str) -> Response {
+    let db = state.db;
+    let created = tokio::task::spawn_blocking(move || {
+        let now = unix_now();
+        purge_expired(&db, now)?;
+        create(&db, now)
+    })
+    .await;
+    match created {
+        Ok(Ok(token)) => {
+            let mut response = Redirect::to(next).into_response();
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                session_cookie(token.to_cookie_value(), COOKIE_MAX_AGE_SECS),
+            );
+            response
+        }
+        Ok(Err(err)) => {
+            tracing::error!(error = %err, "session non créée");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "création de session interrompue");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let headers = req.headers();
+    let info = client_info(peer, headers, state.auth.trusted_proxy.as_ref());
+    if !origin_ok(headers, &info) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(token) = session_token(headers) {
+        let db = state.db.clone();
+        let revoked = tokio::task::spawn_blocking(move || revoke(&db, &token)).await;
+        if !matches!(revoked, Ok(Ok(()))) {
+            tracing::error!("session non révoquée à la déconnexion");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    let mut response = Redirect::to("/login").into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, session_cookie("", 0));
+    response
+}

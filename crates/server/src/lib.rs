@@ -9,9 +9,13 @@ mod db;
 mod health;
 mod schema;
 
+use std::sync::Arc;
+
 use axum::Router;
+use axum::extract::FromRef;
 use axum::routing::get;
 
+pub use auth::AuthState;
 pub use config::{ADDR_VAR, Config, DB_VAR};
 pub use db::Database;
 pub use health::probe;
@@ -28,9 +32,27 @@ pub fn version() -> &'static str {
         .unwrap_or(DEV)
 }
 
-/// Application HTTP complète.
-pub fn app(db: Database) -> Router {
+/// État partagé par les routes.
+#[derive(Clone)]
+pub struct AppState {
+    pub(crate) db: Database,
+    pub(crate) auth: Arc<AuthState>,
+}
+
+impl FromRef<AppState> for Database {
+    fn from_ref(state: &AppState) -> Self {
+        state.db.clone()
+    }
+}
+
+/// Application HTTP complète : `/health` libre, tout le reste derrière la connexion.
+pub fn app(db: Database, config: &Config) -> Router {
+    let state = AppState {
+        db,
+        auth: Arc::new(AuthState::new(config)),
+    };
     Router::new()
         .route("/health", get(health::health))
-        .with_state(db)
+        .merge(auth::routes(&state))
+        .with_state(state)
 }

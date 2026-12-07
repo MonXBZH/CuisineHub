@@ -2,7 +2,10 @@
 
 mod client;
 mod credentials;
+mod guard;
 mod limiter;
+mod pages;
+mod routes;
 mod secret;
 mod sessions;
 
@@ -16,3 +19,6 @@ pub use sessions::{
     ABSOLUTE_SECS, SLIDING_SECS, SessionToken, TOUCH_EVERY_SECS, create, purge_expired,
     reset_if_credentials_changed, revoke, validate,
 };
+
+pub use guard::unix_now;
+pub use routes::{AuthState, routes};

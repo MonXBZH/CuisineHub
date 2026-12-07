@@ -143,6 +143,14 @@ impl Limiter {
         })
     }
 
+    /// Le filet global bloque-t-il toutes les IP ? (pour le journal des refus)
+    #[must_use]
+    pub fn global_locked(&self, now: Instant) -> bool {
+        let mut state = lock(&self.state);
+        state.global.purge(now);
+        state.global.wait(now, GLOBAL_MAX).is_some()
+    }
+
     #[cfg(test)]
     fn tracked_ips(&self) -> usize {
         lock(&self.state).per_ip.len()

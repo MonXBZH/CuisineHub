@@ -2,9 +2,12 @@
 //! sonde un serveur déjà lancé (code de sortie 0 = en bonne santé).
 
 use std::io::IsTerminal;
+use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail};
-use cuisinehub_server::auth::hash_password;
+use cuisinehub_server::auth::{
+    hash_password, purge_expired, reset_if_credentials_changed, unix_now,
+};
 use cuisinehub_server::{Config, Database, app, probe};
 use tracing_subscriber::EnvFilter;
 
@@ -29,6 +32,14 @@ async fn main() -> Result<()> {
         tracing::warn!("{warning}");
     }
     let db = Database::open(&config.db_path)?;
+    // Avant d'écouter : un changement de compte déconnecte tout le monde, les expirées partent.
+    if reset_if_credentials_changed(&db, config.credentials.fingerprint())? {
+        tracing::info!("compte modifié : toutes les sessions ont été effacées");
+    }
+    let purged = purge_expired(&db, unix_now())?;
+    if purged > 0 {
+        tracing::info!(purged, "sessions expirées effacées");
+    }
     let listener = tokio::net::TcpListener::bind(config.addr)
         .await
         .with_context(|| format!("écoute sur {}", config.addr))?;
@@ -39,10 +50,13 @@ async fn main() -> Result<()> {
         "CuisineHub démarré"
     );
 
-    axum::serve(listener, app(db))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("serveur HTTP")?;
+    axum::serve(
+        listener,
+        app(db, &config).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("serveur HTTP")?;
     tracing::info!("CuisineHub arrêté");
     Ok(())
 }

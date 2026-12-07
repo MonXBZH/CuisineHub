@@ -2,9 +2,18 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use cuisinehub_server::{Database, app, probe};
+use cuisinehub_server::{Config, Database, app, probe};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
+
+fn test_config() -> Config {
+    Config::from_lookup(|key| match key {
+        "CUISINEHUB_USER" => Some("famille".to_owned()),
+        "CUISINEHUB_PASSWORD" => Some("pot-au-feu-2026".to_owned()),
+        _ => None,
+    })
+    .expect("configuration de test")
+}
 
 fn temp_db() -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().expect("dossier temporaire");
@@ -15,7 +24,7 @@ fn temp_db() -> (tempfile::TempDir, Database) {
 #[tokio::test]
 async fn health_reports_ok_with_working_database() {
     let (_dir, db) = temp_db();
-    let response = app(db)
+    let response = app(db, &test_config())
         .oneshot(
             Request::get("/health")
                 .body(Body::empty())
@@ -38,13 +47,13 @@ async fn health_reports_ok_with_working_database() {
 }
 
 #[tokio::test]
-async fn unknown_route_is_not_found() {
+async fn unknown_route_requires_login_first() {
     let (_dir, db) = temp_db();
-    let response = app(db)
+    let response = app(db, &test_config())
         .oneshot(Request::get("/nope").body(Body::empty()).expect("requête"))
         .await
         .expect("réponse");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }
 
 #[test]
@@ -61,7 +70,7 @@ async fn probe_succeeds_against_running_server() {
         .await
         .expect("port libre");
     let addr = listener.local_addr().expect("adresse");
-    tokio::spawn(async move { axum::serve(listener, app(db)).await });
+    tokio::spawn(async move { axum::serve(listener, app(db, &test_config())).await });
 
     let result = tokio::task::spawn_blocking(move || probe(addr))
         .await
