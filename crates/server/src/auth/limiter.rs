@@ -1,0 +1,290 @@
+//! Limiteur d'essais de connexion en mémoire : par IP du visiteur, plus un filet global.
+//! Le temps est toujours passé en paramètre.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Échecs (ou essais en cours) tolérés par IP dans la fenêtre.
+pub const PER_IP_MAX: usize = 5;
+/// Échecs tolérés toutes IP confondues dans la fenêtre.
+pub const GLOBAL_MAX: usize = 50;
+/// Fenêtre de comptage des échecs.
+pub const WINDOW: Duration = Duration::from_mins(15);
+/// Durée du blocage une fois la limite atteinte.
+pub const LOCK: Duration = Duration::from_mins(15);
+/// Intervalle minimal entre deux balayages complets de la table.
+const SWEEP_EVERY: Duration = Duration::from_mins(1);
+
+#[derive(Default)]
+struct Bucket {
+    /// Instants des essais réservés ou échoués, dans la fenêtre.
+    attempts: VecDeque<Instant>,
+    locked_until: Option<Instant>,
+}
+
+impl Bucket {
+    fn purge(&mut self, now: Instant) {
+        while let Some(&oldest) = self.attempts.front() {
+            if now.saturating_duration_since(oldest) < WINDOW {
+                break;
+            }
+            self.attempts.pop_front();
+        }
+        if self.locked_until.is_some_and(|until| until <= now) {
+            self.locked_until = None;
+        }
+    }
+
+    /// Temps restant avant qu'un nouvel essai soit possible, `None` si libre.
+    fn wait(&self, now: Instant, max: usize) -> Option<Duration> {
+        if let Some(until) = self.locked_until {
+            return Some(until.saturating_duration_since(now));
+        }
+        if self.attempts.len() >= max {
+            let oldest = self.attempts.front()?;
+            return Some((*oldest + WINDOW).saturating_duration_since(now));
+        }
+        None
+    }
+
+    fn release(&mut self, reserved: Instant) {
+        if let Some(pos) = self.attempts.iter().position(|&t| t == reserved) {
+            self.attempts.remove(pos);
+        }
+    }
+
+    fn lock_if_full(&mut self, now: Instant, max: usize) {
+        if self.locked_until.is_none() && self.attempts.len() >= max {
+            self.locked_until = Some(now + LOCK);
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    per_ip: HashMap<IpAddr, Bucket>,
+    global: Bucket,
+    last_sweep: Option<Instant>,
+}
+
+/// Limiteur d'essais ; à partager derrière un `Arc` ou à cloner.
+#[derive(Clone, Default)]
+pub struct Limiter {
+    state: Arc<Mutex<State>>,
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    // Un panic ailleurs ne doit pas désactiver la limite.
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Limiter {
+    /// Limiteur vide.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Réserve un essai avant la vérification du mot de passe.
+    ///
+    /// # Errors
+    /// `Err(durée)` : blocage restant avant le prochain essai possible.
+    pub fn reserve(&self, ip: IpAddr, now: Instant) -> Result<Attempt, Duration> {
+        let mut state = lock(&self.state);
+        // shortcut: balayage complet au plus 1×/min, mémoire bornée par le débit d'IP sur 15 min.
+        if state
+            .last_sweep
+            .is_none_or(|last| now.saturating_duration_since(last) >= SWEEP_EVERY)
+        {
+            state.last_sweep = Some(now);
+            state.per_ip.retain(|_, b| {
+                b.purge(now);
+                !b.attempts.is_empty() || b.locked_until.is_some()
+            });
+        }
+        state.global.purge(now);
+        let bucket = state.per_ip.entry(ip).or_default();
+        bucket.purge(now);
+        let ip_wait = bucket.wait(now, PER_IP_MAX);
+        let global_wait = state.global.wait(now, GLOBAL_MAX);
+        if let Some(wait) = ip_wait.max(global_wait) {
+            if state
+                .per_ip
+                .get(&ip)
+                .is_some_and(|b| b.attempts.is_empty() && b.locked_until.is_none())
+            {
+                state.per_ip.remove(&ip);
+            }
+            return Err(wait);
+        }
+        state.global.attempts.push_back(now);
+        if let Some(b) = state.per_ip.get_mut(&ip) {
+            b.attempts.push_back(now);
+        }
+        Ok(Attempt {
+            state: Arc::clone(&self.state),
+            ip,
+            reserved: now,
+            done: false,
+        })
+    }
+
+    #[cfg(test)]
+    fn tracked_ips(&self) -> usize {
+        lock(&self.state).per_ip.len()
+    }
+}
+
+/// Essai réservé ; abandonné sans appel, il compte comme un échec.
+pub struct Attempt {
+    state: Arc<Mutex<State>>,
+    ip: IpAddr,
+    reserved: Instant,
+    done: bool,
+}
+
+impl Attempt {
+    /// Le mot de passe était bon : l'essai est rendu.
+    pub fn succeed(mut self) {
+        self.done = true;
+        let mut state = lock(&self.state);
+        state.global.release(self.reserved);
+        if let Some(b) = state.per_ip.get_mut(&self.ip) {
+            b.release(self.reserved);
+        }
+    }
+
+    /// Le mot de passe était faux : l'essai reste compté, et peut déclencher un blocage.
+    pub fn fail(mut self, now: Instant) {
+        self.done = true;
+        self.record_failure(now);
+    }
+
+    fn record_failure(&self, now: Instant) {
+        let mut state = lock(&self.state);
+        state.global.lock_if_full(now, GLOBAL_MAX);
+        if let Some(b) = state.per_ip.get_mut(&self.ip) {
+            b.lock_if_full(now, PER_IP_MAX);
+        }
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        if !self.done {
+            self.record_failure(self.reserved);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIN: Duration = Duration::from_mins(1);
+
+    fn ip(n: u32) -> IpAddr {
+        IpAddr::from(n.to_be_bytes())
+    }
+
+    fn fail_n(l: &Limiter, who: IpAddr, n: usize, at: Instant) {
+        for _ in 0..n {
+            l.reserve(who, at).unwrap().fail(at);
+        }
+    }
+
+    #[test]
+    fn attempt_is_send_and_static() {
+        fn check<T: Send + 'static>() {}
+        check::<Attempt>();
+        check::<Limiter>();
+    }
+
+    #[test]
+    fn five_failures_lock_the_ip() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        fail_n(&l, ip(1), 5, t);
+        let wait = l.reserve(ip(1), t).err().unwrap();
+        assert!(wait > 14 * MIN && wait <= 15 * MIN);
+        assert!(l.reserve(ip(2), t).is_ok());
+    }
+
+    #[test]
+    fn success_does_not_count() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        fail_n(&l, ip(1), 4, t);
+        l.reserve(ip(1), t).unwrap().succeed();
+        assert!(l.reserve(ip(1), t).is_ok());
+
+        let l = Limiter::new();
+        fail_n(&l, ip(1), 4, t);
+        l.reserve(ip(1), t).unwrap().succeed();
+        l.reserve(ip(1), t).unwrap().fail(t);
+        assert!(l.reserve(ip(1), t).is_err());
+    }
+
+    #[test]
+    fn reservations_count_before_verification() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        let held: Vec<_> = (0..5).map(|_| l.reserve(ip(1), t).unwrap()).collect();
+        assert!(l.reserve(ip(1), t).is_err());
+        drop(held);
+    }
+
+    #[test]
+    fn dropped_attempt_counts_as_failure() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        for _ in 0..5 {
+            drop(l.reserve(ip(1), t).unwrap());
+        }
+        assert!(l.reserve(ip(1), t + MIN).is_err());
+    }
+
+    #[test]
+    fn attempts_during_lock_do_not_extend_it() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        fail_n(&l, ip(1), 5, t);
+        assert!(l.reserve(ip(1), t + 5 * MIN).is_err());
+        assert!(l.reserve(ip(1), t + 10 * MIN).is_err());
+        assert!(l.reserve(ip(1), t + 15 * MIN).is_ok());
+    }
+
+    #[test]
+    fn window_forgets_old_failures() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        fail_n(&l, ip(1), 4, t);
+        let later = t + 16 * MIN;
+        fail_n(&l, ip(1), 1, later);
+        assert!(l.reserve(ip(1), later).is_ok());
+    }
+
+    #[test]
+    fn global_cap_locks_everyone() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        for n in 0..50 {
+            fail_n(&l, ip(n), 1, t);
+        }
+        assert!(l.reserve(ip(999), t).is_err());
+        assert!(l.reserve(ip(0), t + 5 * MIN).is_err());
+        assert!(l.reserve(ip(999), t + 15 * MIN).is_ok());
+    }
+
+    #[test]
+    fn memory_is_bounded() {
+        // Une IP neuve toutes les 20 s (sous le filet global) : 100 000 IP en tout.
+        let (l, t) = (Limiter::new(), Instant::now());
+        let step = Duration::from_secs(20);
+        let mut at = t;
+        for n in 0..100_000 {
+            at = t + step * n;
+            l.reserve(ip(n), at).unwrap().fail(at);
+        }
+        assert!(l.tracked_ips() < 100, "la table grossit sans borne");
+        let _ = l.reserve(ip(1), at + 16 * MIN).unwrap();
+        assert!(l.tracked_ips() <= 1);
+    }
+}

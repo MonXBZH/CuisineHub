@@ -2,6 +2,7 @@
 
 mod client;
 mod credentials;
+mod limiter;
 mod secret;
 mod sessions;
 
@@ -9,6 +10,7 @@ pub use client::{ClientInfo, TrustedProxy, client_info, may_log_in, safe_next, s
 pub use credentials::{
     Credentials, HASH_VAR, PASSWORD_VAR, PasswordSource, USER_VAR, hash_password,
 };
+pub use limiter::{Attempt, GLOBAL_MAX, LOCK, Limiter, PER_IP_MAX, WINDOW};
 pub use secret::Secret;
 pub use sessions::{
     ABSOLUTE_SECS, SLIDING_SECS, SessionToken, TOUCH_EVERY_SECS, create, purge_expired,
