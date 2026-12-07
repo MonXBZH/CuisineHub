@@ -3,7 +3,7 @@
 #   docker compose up -d --build      construire et lancer
 #   docker compose logs -f            suivre les journaux
 #   docker compose down               arrêter (les données restent dans le volume)
-# Le hub répond ensuite sur http://<machine>:8080 (santé : /health). Images prêtes à l'emploi : docker-compose.portainer.yml.
+# Le hub répond ensuite sur <adresse interne>:8080 (santé : /health), derrière un reverse proxy HTTPS (docs/DEPLOIEMENT.md). Images prêtes à l'emploi : docker-compose.portainer.yml.
 name: cuisinehub
 
 services:
@@ -15,10 +15,18 @@ services:
         VERSION: ${CUISINEHUB_VERSION:-}
     image: cuisinehub:local
     ports:
+      # CUISINEHUB_BIND : l'adresse interne que le reverse proxy (NPM Plus) joint, jamais 0.0.0.0 sur une machine exposée.
+      # Un port publié par Docker contourne le pare-feu de l'hôte (ufw, firewalld) : toute machine qui joint cette
+      # adresse et ce port atteint le serveur sans passer par le proxy.
       - "${CUISINEHUB_BIND:-0.0.0.0}:${CUISINEHUB_PORT:-8080}:8080"
     environment:
       TZ: ${TZ:-Europe/Paris}
       RUST_LOG: ${RUST_LOG:-info}
+      # Compte et reverse proxy : voir docs/DEPLOIEMENT.md. Aucune valeur par défaut pour les secrets.
+      CUISINEHUB_USER: ${CUISINEHUB_USER:-}
+      CUISINEHUB_PASSWORD_HASH: ${CUISINEHUB_PASSWORD_HASH:-}
+      CUISINEHUB_PASSWORD: ${CUISINEHUB_PASSWORD:-}
+      CUISINEHUB_TRUSTED_PROXY: ${CUISINEHUB_TRUSTED_PROXY:-}
     volumes:
       - cuisinehub-data:/data
     restart: unless-stopped

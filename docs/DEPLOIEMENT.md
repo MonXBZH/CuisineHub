@@ -5,26 +5,38 @@ volume `cuisinehub-data`. Images pour **amd64** et **arm64** (Raspberry Pi 4).
 
 ```
 écran du Pi (Chromium kiosque) ─┐
-téléphone (navigateur)  ────────┴─HTTP─> cuisinehub:8080 ──> /data/cuisinehub.db (volume)
+téléphone (navigateur)  ────────┴─HTTPS─> NPM Plus :443 ──HTTP─> cuisinehub:8080 ──> /data/cuisinehub.db (volume)
 ```
 
-Aucune authentification pour l'instant : à n'exposer que sur le réseau de la maison.
+Tout passe par **Nginx Proxy Manager Plus** en HTTPS ; CuisineHub n'écoute qu'en HTTP, sur une adresse interne.
+L'accès demande le compte unique du foyer (§3). Le cookie de session (`__Host-…`) exige HTTPS, sauf sur
+`http://localhost`.
 
 ## 1. Avec Docker Compose (image construite sur place)
 
 ```sh
-cp .env.example .env        # facultatif : tout a une valeur par défaut
+cp .env.example .env        # puis renseigner le compte (§3) et le proxy (§4)
 docker compose up -d --build
-curl http://localhost:8080/health   # {"status":"ok","database":"ok","version":"…"}
+curl http://<CUISINEHUB_BIND>:8080/health   # {"status":"ok","database":"ok","version":"…"}
 ```
 
 | Variable | Rôle | Défaut |
 |---|---|---|
-| `CUISINEHUB_BIND` | adresse publiée sur l'hôte | `0.0.0.0` |
+| `CUISINEHUB_USER` | identifiant du compte (obligatoire) | aucun |
+| `CUISINEHUB_PASSWORD_HASH` | empreinte argon2id du mot de passe (obligatoire, sauf essai : prioritaire sur le clair) | aucun |
+| `CUISINEHUB_PASSWORD` | mot de passe en clair, pour un essai : avertissement au démarrage | aucun |
+| `CUISINEHUB_TRUSTED_PROXY` | IP exacte de NPM Plus vue par le conteneur (§4) | absente : connexion en local seulement |
+| `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `0.0.0.0` (à changer) |
 | `CUISINEHUB_PORT` | port publié sur l'hôte (le conteneur garde 8080) | `8080` |
 | `TZ` | fuseau du foyer : péremptions et planning au jour local | `Europe/Paris` |
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) | `info` |
 | `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `<version>-dev` |
+
+Une variable vide compte comme absente. Le serveur refuse de démarrer sans identifiant ni mot de passe.
+
+**Un port publié par Docker contourne le pare-feu de l'hôte** (ufw, firewalld) : Docker écrit ses propres règles
+iptables. Avec `0.0.0.0`, toute machine qui joint l'hôte sur le port 8080 atteint CuisineHub sans passer par NPM Plus.
+Mettre `CUISINEHUB_BIND` sur l'adresse interne que NPM Plus joint, et ne jamais rediriger le port 8080 depuis la box.
 
 Le conteneur est durci : système de fichiers en lecture seule (seuls `/data` et un `/tmp` en mémoire sont
 inscriptibles), aucune capacité Linux, utilisateur non-root, limites de mémoire, de processus et de CPU, journaux
@@ -46,13 +58,56 @@ construites par GitHub et publiées sur son registre (ghcr.io) :
    |---|---|
    | `CUISINEHUB_IMAGE` | `ghcr.io/monxbzh/cuisinehub` (défaut) |
    | `CUISINEHUB_TAG` | `latest`, ou une version figée (`1.2.0`, `sha-xxxxxxx`) pour maîtriser les mises à jour |
-   | `CUISINEHUB_BIND`, `CUISINEHUB_PORT`, `TZ`, `RUST_LOG` | comme dans le tableau ci-dessus |
+   | `CUISINEHUB_USER`, `CUISINEHUB_PASSWORD_HASH`, `CUISINEHUB_TRUSTED_PROXY`, `CUISINEHUB_BIND`, `CUISINEHUB_PORT`, `TZ`, `RUST_LOG` | comme dans le tableau ci-dessus ; empreinte : voir §3 |
 
 4. **Mise à jour** : régler `CUISINEHUB_TAG` sur la nouvelle version, puis « Update the stack » en cochant
    « Re-pull image ». Le volume est conservé ; Portainer le préfixe du nom de la stack : `<stack>_cuisinehub-data`
    (c'est lui qu'il faut sauvegarder).
 
-## 3. Cycle de développement
+## 3. Compte et connexion
+
+Un seul compte pour le foyer, posé par variables d'environnement.
+
+1. **Générer l'empreinte** (le mot de passe est demandé deux fois et n'est jamais écrit sur disque) :
+   ```sh
+   docker run --rm -it ghcr.io/monxbzh/cuisinehub hash-password
+   ```
+   Elle imprime une ligne `$argon2id$v=19$m=…,t=…,p=…$sel$empreinte`.
+2. **La coller** dans `CUISINEHUB_PASSWORD_HASH`, avec `CUISINEHUB_USER`. Les `$` sont interprétés par Compose, d'où
+   l'écriture (vérifiée avec `docker compose config`) :
+
+   | Où | Écriture | Résultat |
+   |---|---|---|
+   | `.env` | entre guillemets simples : `CUISINEHUB_PASSWORD_HASH='$argon2id$v=19$…'` | intacte |
+   | `.env` | `$` doublés, sans guillemets : `$$argon2id$$v=19$$…` | intacte |
+   | `.env` | brute, sans guillemets | **abîmée** (les `$…` sont pris pour des variables) |
+
+   Dans Portainer, « Environment variables » : coller la ligne telle quelle, sans guillemets, **à confirmer sur votre
+   Portainer** (selon la version, il peut aussi falloir doubler les `$`). Le test est simple : une empreinte abîmée
+   fait refuser le démarrage du serveur avec « empreinte illisible » (journal du conteneur).
+3. **Changer de mot de passe** : générer une nouvelle empreinte, la remplacer, redéployer. Tous les appareils sont
+   alors déconnectés. `CUISINEHUB_PASSWORD` (en clair) ne sert qu'aux essais : elle est ignorée si l'empreinte est posée,
+   et sans empreinte chaque redémarrage déconnecte tout le monde (l'empreinte est recalculée avec un nouveau sel).
+4. **Sessions** : 30 jours glissants, 90 jours au maximum. Le cookie `__Host-…` n'existe qu'en HTTPS.
+5. **Blocage** : 5 échecs par IP en 15 minutes, et 50 échecs toutes IP confondues déclenchent 15 minutes d'attente (en
+   IPv6, par bloc /64). Redémarrer le conteneur remet ces compteurs à zéro : ne pas le faire pendant une attaque.
+
+## 4. NPM Plus (reverse proxy HTTPS)
+
+1. **Proxy Host** : domaine du hub, schéma `http`, hôte = `CUISINEHUB_BIND`, port = `CUISINEHUB_PORT`.
+2. Onglet **SSL** : certificat Let's Encrypt, **Force SSL**, **HSTS Enabled**.
+3. NPM Plus envoie `X-Forwarded-For` et `X-Forwarded-Proto` par défaut : rien à ajouter.
+4. **`CUISINEHUB_TRUSTED_PROXY`** : l'IP **exacte** de NPM Plus telle que le conteneur CuisineHub la voit (écrire
+   `192.168.1.5` ou `192.168.1.5/32`). Jamais une plage qui contienne la passerelle Docker (`172.17.0.1`…) : un client
+   qui joindrait directement le port publié passerait pour le proxy, et pourrait falsifier `X-Forwarded-For`.
+   `/0` est refusé. Sans cette variable, la connexion n'est possible qu'en local (avertissement au démarrage).
+5. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
+   - laisser la variable vide, se connecter une fois via NPM Plus, puis lire le journal : la ligne `warn`
+     « connexion refusée : ni proxy HTTPS ni local » porte `ip=<adresse du pair>` : c'est l'adresse à poser ;
+   - ou `docker network inspect <réseau>` pour lire l'adresse du conteneur NPM Plus. Fixer cette adresse (IP statique
+     ou `ipv4_address`) pour qu'elle ne change pas au redémarrage.
+
+## 5. Cycle de développement
 
 On ne pousse jamais directement sur `main` : tout passe par `dev`, et `main` ne reçoit que des fusions.
 
@@ -90,7 +145,7 @@ Avec GitHub Pro (Settings → Rules → Rulesets → New branch ruleset, cible �
 interdire la suppression et le force push, exiger une pull request (0 approbation), exiger le statut `tests`
 (il n'apparaît dans la liste qu'après une première exécution du workflow `ci`), fusion autorisée : « Merge » seulement.
 
-## 4. Tests en local
+## 6. Tests en local
 
 ```sh
 cargo fmt --all --check
