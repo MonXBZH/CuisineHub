@@ -2,15 +2,17 @@
 
 use std::fmt;
 
-/// Texte secret (identifiant, empreinte) : `Debug` et `Display` n'en montrent rien.
+use zeroize::Zeroizing;
+
+/// Texte secret (identifiant, empreinte) : `Debug` et `Display` n'en montrent rien, la mémoire est effacée à la libération.
 #[derive(Clone)]
-pub struct Secret(String);
+pub struct Secret(Zeroizing<String>);
 
 impl Secret {
     /// Enveloppe une valeur sensible.
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self(Zeroizing::new(value.into()))
     }
 
     /// Accès explicite à la valeur ; à n'utiliser que pour la comparer ou la hacher.

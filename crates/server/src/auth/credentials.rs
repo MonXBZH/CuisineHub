@@ -47,6 +47,12 @@ fn non_blank(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
 }
 
+/// Bornes des coûts acceptés dans l'empreinte : une variable d'environnement erronée ne doit pas
+/// permettre d'épuiser la mémoire ou le processeur à chaque connexion.
+const MAX_M_COST_KIB: u32 = 262_144;
+const MAX_T_COST: u32 = 16;
+const MAX_P_COST: u32 = 8;
+
 fn validate_phc(raw: &str) -> Result<()> {
     let unreadable = || {
         anyhow!(
@@ -55,11 +61,21 @@ fn validate_phc(raw: &str) -> Result<()> {
         )
     };
     let parsed = PasswordHash::new(raw).map_err(|_| unreadable())?;
-    let complete = parsed.algorithm == ARGON2ID_IDENT
-        && parsed.salt.is_some()
-        && parsed.hash.is_some()
-        && Params::try_from(&parsed).is_ok();
-    if complete { Ok(()) } else { Err(unreadable()) }
+    let params = Params::try_from(&parsed).map_err(|_| unreadable())?;
+    let complete =
+        parsed.algorithm == ARGON2ID_IDENT && parsed.salt.is_some() && parsed.hash.is_some();
+    if !complete {
+        return Err(unreadable());
+    }
+    if params.m_cost() > MAX_M_COST_KIB
+        || params.t_cost() > MAX_T_COST
+        || params.p_cost() > MAX_P_COST
+    {
+        bail!(
+            "{HASH_VAR} : paramètres argon2 hors bornes (m ≤ {MAX_M_COST_KIB} Kio, t ≤ {MAX_T_COST}, p ≤ {MAX_P_COST}) ; régénère l'empreinte avec `hash-password`"
+        );
+    }
+    Ok(())
 }
 
 impl Credentials {
@@ -210,6 +226,36 @@ mod tests {
             .expect_err(bad);
             assert!(err.to_string().contains("empreinte illisible"), "{bad}");
         }
+    }
+
+    /// Empreinte argon2id valide mais forgée avec les coûts `m` (Kio), `t`, `p`.
+    fn forged_hash(m: u32, t: u32, p: u32) -> String {
+        use argon2::{Algorithm, Version};
+        let params = Params::new(m, t, p, None).expect("paramètres");
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password(b"x")
+            .expect("hash")
+            .to_string()
+    }
+
+    #[test]
+    fn hash_parameters_beyond_the_bounds_refuse_to_start() {
+        for (m, t, p) in [
+            (MAX_M_COST_KIB + 1, 1, 1),
+            (8, MAX_T_COST + 1, 1),
+            (8 * (MAX_P_COST + 1), 1, MAX_P_COST + 1),
+        ] {
+            let err = creds(&[(USER_VAR, "marie"), (HASH_VAR, &forged_hash(m, t, p))])
+                .expect_err("hors bornes");
+            let msg = err.to_string();
+            assert!(msg.contains(HASH_VAR), "{msg}");
+            assert!(
+                msg.contains("262144") && msg.contains("16") && msg.contains('8'),
+                "{msg}"
+            );
+        }
+        let at_limit = forged_hash(MAX_M_COST_KIB, 1, MAX_P_COST);
+        assert!(creds(&[(USER_VAR, "marie"), (HASH_VAR, &at_limit)]).is_ok());
     }
 
     #[test]

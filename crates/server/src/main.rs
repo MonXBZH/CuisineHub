@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use cuisinehub_server::auth::{hash_password, prepare_sessions, unix_now};
 use cuisinehub_server::{Config, Database, app, probe};
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -64,13 +65,18 @@ async fn main() -> Result<()> {
 fn print_password_hash() -> Result<()> {
     let (first, second) = if std::io::stdin().is_terminal() {
         (
-            rpassword::prompt_password("Mot de passe : ")?,
-            rpassword::prompt_password("Encore une fois : ")?,
+            Zeroizing::new(rpassword::prompt_password("Mot de passe : ")?),
+            Zeroizing::new(rpassword::prompt_password("Encore une fois : ")?),
         )
     } else {
         // Sans terminal (tube, `docker run` sans -t), rpassword lirait /dev/tty : on lit stdin.
         let mut lines = std::io::stdin().lines();
-        let mut next = || lines.next().transpose().map(Option::unwrap_or_default);
+        let mut next = || {
+            lines
+                .next()
+                .transpose()
+                .map(|line| Zeroizing::new(line.unwrap_or_default()))
+        };
         (next()?, next()?)
     };
     if first.is_empty() {
