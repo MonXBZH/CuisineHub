@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context, Result, anyhow};
 use rusqlite::Connection;
 
+use crate::schema;
+
 /// Attente maximale quand la base est verrouillée par une autre écriture.
 const BUSY_TIMEOUT_MS: u32 = 5_000;
 
@@ -22,7 +24,7 @@ impl Database {
     /// # Errors
     /// Si le fichier ne peut être ouvert ou configuré.
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path)
+        let mut conn = Connection::open(path)
             .with_context(|| format!("ouverture de la base {}", path.display()))?;
         conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;
@@ -31,6 +33,7 @@ impl Database {
              PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};"
         ))
         .context("configuration de la base")?;
+        schema::migrate(&mut conn).context("migration de la base")?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -55,6 +58,14 @@ impl Database {
         self.lock()?
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .context("lecture du mode de journalisation")
+    }
+
+    /// Exécute `f` avec la connexion verrouillée.
+    ///
+    /// # Errors
+    /// Si le verrou est empoisonné ou si `f` échoue.
+    pub fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        f(&mut *self.lock()?)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {

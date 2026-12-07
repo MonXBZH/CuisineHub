@@ -6,6 +6,7 @@
 mod config;
 mod db;
 mod health;
+mod schema;
 
 use axum::Router;
 use axum::routing::get;
