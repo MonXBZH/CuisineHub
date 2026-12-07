@@ -220,7 +220,7 @@ fn ingredients(raw: &[ApiIngredient], catalog: &Catalog) -> Vec<Ingredient> {
 }
 
 fn ingredient(i: &ApiIngredient, catalog: &Catalog) -> Ingredient {
-    let amount = i.amount.as_ref().map(Amount::as_text).unwrap_or_default();
+    let amount = i.amount.as_ref().map_or_default(Amount::as_text);
     let amount = amount
         .strip_suffix(".0")
         .unwrap_or(&amount)
