@@ -5,6 +5,7 @@ use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{ARGON2ID_IDENT, Argon2, Params, PasswordHash};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use super::Secret;
 
@@ -14,6 +15,20 @@ pub const USER_VAR: &str = "CUISINEHUB_USER";
 pub const HASH_VAR: &str = "CUISINEHUB_PASSWORD_HASH";
 /// Mot de passe en clair, accepté seulement sans empreinte (`CUISINEHUB_PASSWORD`).
 pub const PASSWORD_VAR: &str = "CUISINEHUB_PASSWORD";
+
+/// Longueur minimale (en caractères) d'un mot de passe choisi ici.
+pub const MIN_PASSWORD_CHARS: usize = 12;
+
+/// Refuse un mot de passe de moins de [`MIN_PASSWORD_CHARS`] caractères.
+///
+/// # Errors
+/// Si le mot de passe est trop court.
+pub fn check_password_length(password: &str) -> Result<()> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        bail!("le mot de passe doit faire au moins {MIN_PASSWORD_CHARS} caractères");
+    }
+    Ok(())
+}
 
 /// D'où vient le mot de passe configuré.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,12 +82,10 @@ fn validate_phc(raw: &str) -> Result<()> {
     if !complete {
         return Err(unreadable());
     }
-    if params.m_cost() > MAX_M_COST_KIB
-        || params.t_cost() > MAX_T_COST
-        || params.p_cost() > MAX_P_COST
-    {
+    let (m, t, p) = (params.m_cost(), params.t_cost(), params.p_cost());
+    if m > MAX_M_COST_KIB || t > MAX_T_COST || p > MAX_P_COST {
         bail!(
-            "{HASH_VAR} : paramètres argon2 hors bornes (m ≤ {MAX_M_COST_KIB} Kio, t ≤ {MAX_T_COST}, p ≤ {MAX_P_COST}) ; régénère l'empreinte avec `hash-password`"
+            "{HASH_VAR} : paramètres argon2 hors bornes (reçu m={m}, t={t}, p={p} ; maximum m={MAX_M_COST_KIB} Kio, t={MAX_T_COST}, p={MAX_P_COST}) ; régénère l'empreinte avec `hash-password`"
         );
     }
     Ok(())
@@ -91,7 +104,7 @@ impl Credentials {
             );
         };
         let hash = non_blank(lookup(HASH_VAR)).map(|h| h.trim().to_owned());
-        let plain = non_blank(lookup(PASSWORD_VAR));
+        let plain = non_blank(lookup(PASSWORD_VAR)).map(Zeroizing::new);
         let mut warnings = Vec::new();
         let (phc, source) = match (hash, plain) {
             (Some(hash), plain) => {
@@ -102,6 +115,8 @@ impl Credentials {
                 (hash, PasswordSource::Hash)
             }
             (None, Some(plain)) => {
+                check_password_length(&plain)
+                    .map_err(|e| anyhow!("{PASSWORD_VAR} : {e} (ou passe par {HASH_VAR})"))?;
                 warnings.push(format!(
                     "mot de passe en clair dans l'environnement, utilise {HASH_VAR}"
                 ));
@@ -203,10 +218,25 @@ mod tests {
     #[test]
     fn plaintext_is_accepted_with_warning() {
         let (c, warnings) =
-            creds(&[(USER_VAR, "marie"), (PASSWORD_VAR, "secret")]).expect("démarre");
+            creds(&[(USER_VAR, "marie"), (PASSWORD_VAR, "secret-de-12-ch")]).expect("démarre");
         assert_eq!(c.source(), PasswordSource::Plaintext);
         assert!(warnings.iter().any(|w| w.contains("mot de passe en clair")));
-        assert!(c.verify("marie", "secret"));
+        assert!(c.verify("marie", "secret-de-12-ch"));
+    }
+
+    #[test]
+    fn short_plaintext_password_refuses_to_start() {
+        // 11 caractères (22 octets) : refusé ; 12 caractères : accepté.
+        for short in ["onze-chars1", "éééééééééé", "x"] {
+            let err = creds(&[(USER_VAR, "marie"), (PASSWORD_VAR, short)]).expect_err(short);
+            let msg = err.to_string();
+            assert!(
+                msg.contains(PASSWORD_VAR) && msg.contains("12 caractères"),
+                "{msg}"
+            );
+        }
+        assert!(creds(&[(USER_VAR, "marie"), (PASSWORD_VAR, "douze-chars1")]).is_ok());
+        assert!(creds(&[(USER_VAR, "marie"), (PASSWORD_VAR, "éééééééééééé")]).is_ok());
     }
 
     #[test]
@@ -228,34 +258,42 @@ mod tests {
         }
     }
 
-    /// Empreinte argon2id valide mais forgée avec les coûts `m` (Kio), `t`, `p`.
-    fn forged_hash(m: u32, t: u32, p: u32) -> String {
+    /// Empreinte argon2id aux paramètres minimaux (calcul quasi nul), dont on réécrit les coûts
+    /// dans la chaîne : aucune vérification n'exécute argon2, donc aucun coût réel.
+    fn forged_hash(costs: &str) -> String {
         use argon2::{Algorithm, Version};
-        let params = Params::new(m, t, p, None).expect("paramètres");
+        let params = Params::new(72, 1, 9, None).expect("paramètres");
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password(b"x")
             .expect("hash")
             .to_string()
+            .replace("m=72,t=1,p=9", costs)
     }
 
     #[test]
     fn hash_parameters_beyond_the_bounds_refuse_to_start() {
-        for (m, t, p) in [
-            (MAX_M_COST_KIB + 1, 1, 1),
-            (8, MAX_T_COST + 1, 1),
-            (8 * (MAX_P_COST + 1), 1, MAX_P_COST + 1),
+        for (costs, received) in [
+            ("m=262145,t=1,p=1", "reçu m=262145, t=1, p=1"),
+            ("m=8,t=17,p=1", "reçu m=8, t=17, p=1"),
+            ("m=72,t=1,p=9", "reçu m=72, t=1, p=9"),
         ] {
-            let err = creds(&[(USER_VAR, "marie"), (HASH_VAR, &forged_hash(m, t, p))])
-                .expect_err("hors bornes");
+            let err =
+                creds(&[(USER_VAR, "marie"), (HASH_VAR, &forged_hash(costs))]).expect_err(costs);
             let msg = err.to_string();
             assert!(msg.contains(HASH_VAR), "{msg}");
+            assert!(msg.contains(received), "{msg}");
+        }
+    }
+
+    #[test]
+    fn hash_parameters_at_the_bounds_are_accepted() {
+        for costs in ["m=262144,t=1,p=1", "m=8,t=16,p=1", "m=64,t=1,p=8"] {
+            let hash = forged_hash(costs);
             assert!(
-                msg.contains("262144") && msg.contains("16") && msg.contains('8'),
-                "{msg}"
+                creds(&[(USER_VAR, "marie"), (HASH_VAR, &hash)]).is_ok(),
+                "{costs}"
             );
         }
-        let at_limit = forged_hash(MAX_M_COST_KIB, 1, MAX_P_COST);
-        assert!(creds(&[(USER_VAR, "marie"), (HASH_VAR, &at_limit)]).is_ok());
     }
 
     #[test]

@@ -11,7 +11,8 @@ mod sessions;
 
 pub use client::{ClientInfo, TrustedProxy, client_info, may_log_in, safe_next, same_origin};
 pub use credentials::{
-    Credentials, HASH_VAR, PASSWORD_VAR, PasswordSource, USER_VAR, hash_password,
+    Credentials, HASH_VAR, MIN_PASSWORD_CHARS, PASSWORD_VAR, PasswordSource, USER_VAR,
+    check_password_length, hash_password,
 };
 pub use limiter::{Attempt, GLOBAL_MAX, LOCK, Limiter, PER_IP_MAX, WINDOW};
 pub use secret::Secret;

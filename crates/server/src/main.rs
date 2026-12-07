@@ -6,7 +6,7 @@ use std::io::IsTerminal;
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail};
-use cuisinehub_server::auth::{hash_password, prepare_sessions, unix_now};
+use cuisinehub_server::auth::{check_password_length, hash_password, prepare_sessions, unix_now};
 use cuisinehub_server::{Config, Database, app, probe};
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
@@ -79,9 +79,7 @@ fn print_password_hash() -> Result<()> {
         };
         (next()?, next()?)
     };
-    if first.is_empty() {
-        bail!("le mot de passe ne peut pas être vide");
-    }
+    check_password_length(&first)?;
     if first != second {
         bail!("les deux saisies sont différentes");
     }

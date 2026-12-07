@@ -4,7 +4,8 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-/// Texte secret (identifiant, empreinte) : `Debug` et `Display` n'en montrent rien, la mémoire est effacée à la libération.
+/// Texte secret (identifiant, empreinte) : `Debug` et `Display` n'en montrent rien, la mémoire est effacée à la libération quand c'est possible
+/// (la valeur d'origine, si l'appelant la garde, n'est pas effacée).
 #[derive(Clone)]
 pub struct Secret(Zeroizing<String>);
 

@@ -25,7 +25,7 @@ fn hash_password(input: &str) -> Output {
 
 #[test]
 fn prints_an_argon2id_hash_without_any_configuration() {
-    let out = hash_password("essai-42\nessai-42\n");
+    let out = hash_password("essai-de-cuisine-42\nessai-de-cuisine-42\n");
     assert!(
         out.status.success(),
         "{}",
@@ -36,7 +36,16 @@ fn prints_an_argon2id_hash_without_any_configuration() {
 
 #[test]
 fn refuses_two_different_entries() {
-    let out = hash_password("essai-42\nautre-chose\n");
+    let out = hash_password("essai-de-cuisine-42\nautre-mot-de-passe\n");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("différentes"));
+    assert!(out.stdout.is_empty(), "aucune empreinte sur stdout");
+}
+
+#[test]
+fn refuses_a_password_shorter_than_12_characters() {
+    let out = hash_password("onze-chars1\nonze-chars1\n");
     assert!(!out.status.success());
     assert!(out.stdout.is_empty(), "aucune empreinte sur stdout");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("12 caractères"));
 }

@@ -119,7 +119,7 @@ mod tests {
                 .map(|(_, v)| (*v).to_owned())
                 .or_else(|| match key {
                     "CUISINEHUB_USER" => Some("marie".to_owned()),
-                    "CUISINEHUB_PASSWORD" => Some("secret".to_owned()),
+                    "CUISINEHUB_PASSWORD" => Some("secret-de-12-ch".to_owned()),
                     _ => None,
                 })
         })
