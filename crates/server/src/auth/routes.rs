@@ -13,12 +13,13 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
-use super::guard::{COOKIE_NAME, require_session, session_token, unix_now};
+use super::guard::{COOKIE_NAME, blocking_outcome, require_session, session_token, unix_now};
 use super::pages::{home_page, login_page};
 use super::{
-    ClientInfo, Credentials, Limiter, TrustedProxy, client_info, create, may_log_in, purge_expired,
-    revoke, safe_next, same_origin,
+    ClientInfo, Credentials, Limiter, SessionToken, TrustedProxy, client_info, create, may_log_in,
+    purge_expired, revoke, safe_next, same_origin,
 };
 use crate::{AppState, Config};
 
@@ -161,13 +162,16 @@ async fn login_submit(
             return refuse(StatusCode::TOO_MANY_REQUESTS, &minutes_label(wait), &next);
         }
     };
-    let Ok(_slot) = auth.verify_slots.acquire().await else {
+    let Ok(verify_slot) = auth.verify_slots.acquire().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let checker = Arc::clone(&auth);
+    let password = Zeroizing::new(form.password);
     let verified =
-        tokio::task::spawn_blocking(move || checker.credentials.verify(&form.user, &form.password))
+        tokio::task::spawn_blocking(move || checker.credentials.verify(&form.user, &password))
             .await;
+    // Le calcul argon2 est fini : le permis ne doit pas attendre la base.
+    drop(verify_slot);
     match verified {
         Ok(true) => attempt.succeed(),
         Ok(false) => {
@@ -180,19 +184,26 @@ async fn login_submit(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     }
-    open_session(state, &next).await
+    open_session(state, session_token(&headers), &next).await
 }
 
-async fn open_session(state: AppState, next: &str) -> Response {
+async fn open_session(state: AppState, previous: Option<SessionToken>, next: &str) -> Response {
     let db = state.db;
     let created = tokio::task::spawn_blocking(move || {
         let now = unix_now();
-        purge_expired(&db, now)?;
+        // Le ménage ne doit pas empêcher la connexion.
+        if let Err(err) = purge_expired(&db, now) {
+            tracing::warn!(error = %err, "purge des sessions expirées impossible");
+        }
+        // L'ancienne session ne survit pas à une nouvelle connexion.
+        if let Some(old) = previous {
+            revoke(&db, &old)?;
+        }
         create(&db, now)
     })
     .await;
-    match created {
-        Ok(Ok(token)) => {
+    match blocking_outcome(created, "création de session") {
+        Ok(token) => {
             let mut response = Redirect::to(next).into_response();
             response.headers_mut().insert(
                 header::SET_COOKIE,
@@ -200,14 +211,7 @@ async fn open_session(state: AppState, next: &str) -> Response {
             );
             response
         }
-        Ok(Err(err)) => {
-            tracing::error!(error = %err, "session non créée");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "création de session interrompue");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
+        Err(status) => status.into_response(),
     }
 }
 
@@ -217,9 +221,8 @@ async fn logout(State(state): State<AppState>, req: Request) -> Response {
     if let Some(token) = session_token(headers) {
         let db = state.db.clone();
         let revoked = tokio::task::spawn_blocking(move || revoke(&db, &token)).await;
-        if !matches!(revoked, Ok(Ok(()))) {
-            tracing::error!("session non révoquée à la déconnexion");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        if let Err(status) = blocking_outcome(revoked, "révocation de la session") {
+            return status.into_response();
         }
     }
     let mut response = Redirect::to("/login").into_response();

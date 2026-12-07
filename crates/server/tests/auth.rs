@@ -310,6 +310,77 @@ async fn logout_revokes_session() {
     assert_eq!(after.status(), StatusCode::SEE_OTHER);
 }
 
+/// Connexion portant un cookie de session existant.
+fn login_with_cookie(visitor: &str, cookie: &str) -> Request<Body> {
+    let (mut parts, body) = login_request(visitor, USER, PASSWORD, "%2F").into_parts();
+    parts
+        .headers
+        .insert(header::COOKIE, cookie.parse().expect("cookie"));
+    Request::from_parts(parts, body)
+}
+
+fn insert_expired_session(hub: &Hub) {
+    hub.db
+        .with_conn(|conn| {
+            Ok(conn.execute(
+                "INSERT INTO sessions (token_hash, created_at, last_used_at, expires_at) \
+                 VALUES (zeroblob(32), 1, 1, 2)",
+                [],
+            )?)
+        })
+        .expect("session expirée insérée");
+}
+
+fn session_count(hub: &Hub) -> i64 {
+    hub.db
+        .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?))
+        .expect("décompte")
+}
+
+#[tokio::test]
+async fn login_revokes_the_previous_session() {
+    let hub = hub();
+    let old = log_in(&hub, "203.0.113.7").await;
+    let response = hub
+        .send(PROXY_PEER, login_with_cookie("203.0.113.7", &old))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let new = session_cookie(&response);
+    assert_ne!(new, old);
+
+    let stale = hub.send(PROXY_PEER, get_with_cookie("/", &old)).await;
+    assert_eq!(stale.status(), StatusCode::SEE_OTHER);
+    assert!(header_of(stale.headers(), "location").starts_with("/login"));
+    let fresh = hub.send(PROXY_PEER, get_with_cookie("/", &new)).await;
+    assert_eq!(fresh.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn login_purges_expired_sessions() {
+    let hub = hub();
+    insert_expired_session(&hub);
+    assert_eq!(session_count(&hub), 1);
+    log_in(&hub, "203.0.113.7").await;
+    assert_eq!(session_count(&hub), 1, "seule la nouvelle session reste");
+}
+
+#[tokio::test]
+async fn login_survives_a_failing_purge() {
+    let hub = hub();
+    insert_expired_session(&hub);
+    hub.db
+        .with_conn(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TRIGGER no_delete BEFORE DELETE ON sessions \
+                 BEGIN SELECT RAISE(ABORT, 'purge interdite'); END",
+            )?)
+        })
+        .expect("déclencheur posé");
+    let cookie = log_in(&hub, "203.0.113.7").await;
+    let home = hub.send(PROXY_PEER, get_with_cookie("/", &cookie)).await;
+    assert_eq!(home.status(), StatusCode::OK);
+}
+
 #[tokio::test]
 async fn logout_needs_same_origin() {
     let hub = hub();

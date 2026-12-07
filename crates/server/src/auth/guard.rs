@@ -76,8 +76,22 @@ fn origin_allowed(state: &AppState, peer: SocketAddr, req: &Request) -> bool {
     ok
 }
 
-fn unavailable() -> Response {
-    StatusCode::SERVICE_UNAVAILABLE.into_response()
+/// Résultat d'une tâche bloquante sur la base ; en cas d'échec ou d'interruption : journal, puis 503.
+pub(super) fn blocking_outcome<T>(
+    joined: Result<anyhow::Result<T>, tokio::task::JoinError>,
+    what: &str,
+) -> Result<T, StatusCode> {
+    match joined {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => {
+            tracing::error!(error = %err, "{what} impossible");
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "{what} interrompu");
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
 }
 
 /// Laisse passer une session valable ; sinon 401 (API), 303 vers la connexion, ou 503 si la
@@ -93,21 +107,14 @@ pub async fn require_session(
     };
     let db = state.db.clone();
     let checked = tokio::task::spawn_blocking(move || validate(&db, &token, unix_now())).await;
-    match checked {
-        Ok(Ok(true)) => {
+    match blocking_outcome(checked, "vérification de session") {
+        Ok(true) => {
             if !origin_allowed(&state, peer, &req) {
                 return StatusCode::FORBIDDEN.into_response();
             }
             next.run(req).await
         }
-        Ok(Ok(false)) => anonymous(&req),
-        Ok(Err(err)) => {
-            tracing::error!(error = %err, "vérification de session impossible");
-            unavailable()
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "vérification de session interrompue");
-            unavailable()
-        }
+        Ok(false) => anonymous(&req),
+        Err(status) => status.into_response(),
     }
 }

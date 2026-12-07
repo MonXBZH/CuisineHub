@@ -154,6 +154,16 @@ pub fn reset_if_credentials_changed(db: &Database, fingerprint: [u8; 32]) -> Res
     })
 }
 
+/// Prépare les sessions au démarrage : un changement de compte efface tout, puis les expirées partent.
+/// Renvoie (comptes changés, sessions expirées effacées).
+///
+/// # Errors
+/// Si la base échoue.
+pub fn prepare_sessions(db: &Database, fingerprint: [u8; 32], now: i64) -> Result<(bool, usize)> {
+    let reset = reset_if_credentials_changed(db, fingerprint)?;
+    Ok((reset, purge_expired(db, now)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +273,30 @@ mod tests {
         create(&db, T0).unwrap();
         create(&db, T0 + 20 * DAY).unwrap();
         assert_eq!(purge_expired(&db, T0 + 31 * DAY).unwrap(), 1);
+        assert_eq!(count(&db), 1);
+    }
+
+    #[test]
+    fn prepare_sessions_wipes_everything_when_the_account_changes() {
+        let (_d, db) = db();
+        assert!(prepare_sessions(&db, [1; 32], T0).unwrap().0);
+        create(&db, T0).unwrap();
+        assert_eq!(prepare_sessions(&db, [1; 32], T0 + 1).unwrap(), (false, 0));
+        assert_eq!(count(&db), 1);
+        assert_eq!(prepare_sessions(&db, [2; 32], T0 + 2).unwrap(), (true, 0));
+        assert_eq!(count(&db), 0);
+    }
+
+    #[test]
+    fn prepare_sessions_purges_expired_and_keeps_valid() {
+        let (_d, db) = db();
+        prepare_sessions(&db, [1; 32], T0).unwrap();
+        create(&db, T0).unwrap();
+        create(&db, T0 + 20 * DAY).unwrap();
+        assert_eq!(
+            prepare_sessions(&db, [1; 32], T0 + 31 * DAY).unwrap(),
+            (false, 1)
+        );
         assert_eq!(count(&db), 1);
     }
 

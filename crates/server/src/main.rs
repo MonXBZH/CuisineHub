@@ -6,9 +6,7 @@ use std::io::IsTerminal;
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail};
-use cuisinehub_server::auth::{
-    hash_password, purge_expired, reset_if_credentials_changed, unix_now,
-};
+use cuisinehub_server::auth::{hash_password, prepare_sessions, unix_now};
 use cuisinehub_server::{Config, Database, app, probe};
 use tracing_subscriber::EnvFilter;
 
@@ -34,10 +32,10 @@ async fn main() -> Result<()> {
     }
     let db = Database::open(&config.db_path)?;
     // Avant d'écouter : un changement de compte déconnecte tout le monde, les expirées partent.
-    if reset_if_credentials_changed(&db, config.credentials.fingerprint())? {
+    let (reset, purged) = prepare_sessions(&db, config.credentials.fingerprint(), unix_now())?;
+    if reset {
         tracing::info!("compte modifié : toutes les sessions ont été effacées");
     }
-    let purged = purge_expired(&db, unix_now())?;
     if purged > 0 {
         tracing::info!(purged, "sessions expirées effacées");
     }
