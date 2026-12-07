@@ -1,7 +1,5 @@
 //! Compte unique lu dans l'environnement ; seule une empreinte argon2id est conservée.
 
-use std::sync::OnceLock;
-
 use anyhow::{Result, anyhow, bail};
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{ARGON2ID_IDENT, Argon2, Params, PasswordHash};
@@ -45,12 +43,6 @@ pub fn hash_password(password: &str) -> Result<String> {
     Ok(hash.to_string())
 }
 
-/// Empreinte factice, calculée une fois : un mauvais identifiant coûte le même temps qu'un bon.
-fn dummy_phc() -> &'static str {
-    static DUMMY: OnceLock<String> = OnceLock::new();
-    DUMMY.get_or_init(|| hash_password("cuisinehub-dummy").expect("empreinte factice"))
-}
-
 fn non_blank(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
 }
@@ -77,7 +69,10 @@ impl Credentials {
     /// Si l'identifiant ou le mot de passe manque, ou si l'empreinte est illisible.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<(Self, Vec<String>)> {
         let Some(user) = non_blank(lookup(USER_VAR)) else {
-            bail!("{USER_VAR} est obligatoire : pose l'identifiant du compte, puis {HASH_VAR}");
+            bail!(
+                "{USER_VAR} est obligatoire : pose l'identifiant du compte, puis {HASH_VAR} \
+                 (génère l'empreinte avec la commande `hash-password`)"
+            );
         };
         let hash = non_blank(lookup(HASH_VAR)).map(|h| h.trim().to_owned());
         let plain = non_blank(lookup(PASSWORD_VAR));
@@ -112,16 +107,15 @@ impl Credentials {
     /// Vérifie le couple ; fait toujours un calcul argon2 (bloquant : à lancer hors du runtime).
     #[must_use]
     pub fn verify(&self, user: &str, password: &str) -> bool {
-        let user_ok: bool = self.user.expose().as_bytes().ct_eq(user.as_bytes()).into();
-        let phc = if user_ok {
-            self.phc.expose()
-        } else {
-            dummy_phc()
-        };
+        // Hachés avant comparaison : longueur constante, rien ne fuit sur l'identifiant.
+        let user_ok: bool = Sha256::digest(self.user.expose())
+            .ct_eq(&Sha256::digest(user))
+            .into();
+        // Toujours contre l'empreinte configurée : même coût, bon ou mauvais identifiant.
         let password_ok = Argon2::default()
-            .verify_password(password.as_bytes(), phc)
+            .verify_password(password.as_bytes(), self.phc.expose())
             .is_ok();
-        user_ok && password_ok
+        user_ok & password_ok
     }
 
     /// SHA-256 de l'identifiant, d'un octet nul et de l'empreinte : change avec le compte.
@@ -162,6 +156,7 @@ mod tests {
     fn missing_user_refuses_to_start() {
         let err = creds(&[(PASSWORD_VAR, "x")]).expect_err("sans identifiant");
         assert!(err.to_string().contains(USER_VAR));
+        assert!(err.to_string().contains("hash-password"));
         let blank = creds(&[(USER_VAR, "  "), (PASSWORD_VAR, "x")]).expect_err("vide");
         assert!(blank.to_string().contains(USER_VAR));
     }
