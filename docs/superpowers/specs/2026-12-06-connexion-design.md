@@ -72,9 +72,12 @@ Règles au démarrage :
 - `PASSWORD_HASH` présent mais illisible (pas un PHC argon2 valide) → refus de démarrer. Jamais de repli silencieux
   sur `PASSWORD`.
 - Les deux présents → l'empreinte gagne, avertissement « `CUISINEHUB_PASSWORD` ignoré, retire-le ».
+- `PASSWORD` de moins de 12 caractères → refus de démarrer, avec un message clair. `hash-password` applique la même
+  règle ; une empreinte fournie ne peut pas être vérifiée.
 - `PASSWORD` seul → démarre, avertissement à chaque démarrage : « mot de passe en clair dans l'environnement,
   utilise `CUISINEHUB_PASSWORD_HASH` ».
-- `/health` reste sans authentification (sonde Docker et RP).
+- `/health` reste sans authentification (sonde Docker et RP) et ne renvoie pas la version (elle figure dans le journal
+  de démarrage).
 
 ### 5.2 Générer l'empreinte
 
@@ -106,7 +109,7 @@ des `$`, que Docker Compose interprète comme des variables (voir §7, point à 
   `docker inspect`) : c'est une raison de recommander l'empreinte. Le sel étant aléatoire, chaque redémarrage en
   mode clair déconnecte tous les appareils : une raison de plus de passer à l'empreinte.
 - Une nouvelle connexion **révoque l'ancienne session** du cookie présenté, dans la même tâche que la création.
-- Les coûts argon2 de l'empreinte sont bornés au démarrage (m ≤ 262 144 Kio, t ≤ 16, p ≤ 8) ; au-delà, refus.
+- Les coûts argon2 de l'empreinte sont bornés au démarrage (m ≤ 65 536 Kio, soit 64 Mio sous `mem_limit: 128m`, t ≤ 16, p ≤ 8) ; au-delà, refus.
 - « Se déconnecter » (`POST /logout`) supprime la session de l'appareil courant.
 
 ### 5.4 Protection des routes
@@ -116,11 +119,13 @@ des `$`, que Docker Compose interprète comme des variables (voir §7, point à 
 - `next` n'accepte qu'un chemin local : commence par `/`, le deuxième caractère n'est ni `/` ni `\`, aucun `\`
   ni caractère de contrôle (décodé ou non). Sinon, redirection vers `/`. Les navigateurs lisent `\` comme `/` :
   `/\site.com` mènerait ailleurs.
+- Une session présentée hors proxy HTTPS et hors local est refusée en 403 (même règle que `POST /login`).
+- Le fichier de la base est créé en 0600 (propriétaire seul).
 - **Tout `POST`** (connexion comprise : `SameSite` ne protège pas `/login`, où il n'y a pas encore de cookie) exige un
   en-tête `Origin` égal à l'origine publique (`https://` + `Host`) ; à défaut d'`Origin`, `Sec-Fetch-Site: same-origin`
   est accepté ; sinon 403.
 - En-têtes sur la page de connexion et les pages protégées : `Cache-Control: no-store`,
-  `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'`,
+  `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'`,
   `Referrer-Policy: same-origin` (`no-referrer` ferait envoyer `Origin: null` sur un POST de formulaire),
   `X-Content-Type-Options: nosniff`. Le HSTS est posé par le RP.
 
@@ -143,7 +148,8 @@ des `$`, que Docker Compose interprète comme des variables (voir §7, point à 
 ### 5.5 Essais à la chaîne
 
 - Le contrôle du mot de passe passe par argon2id (lent par construction), dans `spawn_blocking`, **une
-  vérification à la fois** (sémaphore) : une rafale de requêtes ne sature ni la mémoire ni le processeur du serveur.
+  vérification à la fois** (sémaphore dont le permis suit la tâche bloquante : un client qui coupe ne libère pas la
+  place avant la fin du calcul ; l'essai abandonné compte comme un échec et est journalisé) : une rafale de requêtes ne sature ni la mémoire ni le processeur du serveur.
 - Identifiant comparé en temps constant ; un mauvais identifiant est vérifié contre une **empreinte factice** pour
   coûter le même calcul argon2 qu'un bon (pas de fuite par le temps de réponse).
 - **L'essai est compté avant la vérification** (réservé), puis libéré si elle réussit : 200 requêtes parallèles ne

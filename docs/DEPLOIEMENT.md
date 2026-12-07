@@ -17,14 +17,14 @@ L'accès demande le compte unique du foyer (§3). Le cookie de session (`__Host-
 ```sh
 cp .env.example .env        # puis renseigner le compte (§3) et le proxy (§4)
 docker compose up -d --build
-curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","database":"ok","version":"…"}
+curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","database":"ok"}
 ```
 
 | Variable | Rôle | Défaut |
 |---|---|---|
 | `CUISINEHUB_USER` | identifiant du compte (obligatoire) | aucun |
 | `CUISINEHUB_PASSWORD_HASH` | empreinte argon2id du mot de passe (obligatoire, sauf essai : prioritaire sur le clair) | aucun |
-| `CUISINEHUB_PASSWORD` | mot de passe en clair, pour un essai : avertissement au démarrage | aucun |
+| `CUISINEHUB_PASSWORD` | mot de passe en clair (12 caractères minimum), pour un essai : avertissement au démarrage | aucun |
 | `CUISINEHUB_TRUSTED_PROXY` | IP exacte de NPM Plus vue par le conteneur (§4) | absente : connexion en local seulement |
 | `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `127.0.0.1` (fermé : à ouvrir sur l'IP interne que NPM Plus joint) |
 | `CUISINEHUB_PORT` | port publié sur l'hôte (le conteneur garde 8080) | `8080` |
@@ -75,6 +75,10 @@ Un seul compte pour le foyer, posé par variables d'environnement.
    L'image est privée : `docker login ghcr.io` d'abord, ou sans image tirée :
    `docker compose run --rm cuisinehub hash-password`.
    Elle imprime une ligne `$argon2id$v=19$m=…,t=…,p=…$sel$empreinte`.
+   **Le mot de passe fait 12 caractères au minimum** : `hash-password` et le mode clair le refusent en dessous. Une
+   empreinte fournie directement ne peut pas être vérifiée (le serveur n'en connaît pas le mot de passe) : la
+   longueur n'est contrôlée que si l'on passe par `hash-password`. Les coûts argon2 de l'empreinte sont bornés
+   (mémoire 64 Mio au plus).
 2. **La coller** dans `CUISINEHUB_PASSWORD_HASH`, avec `CUISINEHUB_USER`. Les `$` sont interprétés par Compose, d'où
    l'écriture (vérifiée avec `docker compose config`) :
 
@@ -94,7 +98,13 @@ Un seul compte pour le foyer, posé par variables d'environnement.
    l'empreinte.
 4. **Sessions** : 30 jours glissants, 90 jours au maximum. Le cookie `__Host-…` n'existe qu'en HTTPS.
 5. **Blocage** : 5 échecs par IP en 15 minutes, et 50 échecs toutes IP confondues déclenchent 15 minutes d'attente (en
-   IPv6, par bloc /64). Redémarrer le conteneur remet ces compteurs à zéro : ne pas le faire pendant une attaque.
+   IPv6, par bloc /64). Le blocage global ne touche pas les adresses qui ont déjà réussi une connexion (32 mémorisées,
+   perdues au redémarrage). Redémarrer le conteneur remet ces compteurs à zéro : ne pas le faire pendant une attaque.
+
+### Appareil perdu ou volé
+
+Changer le mot de passe : générer une nouvelle empreinte (point 1), la poser dans `CUISINEHUB_PASSWORD_HASH` et
+redéployer. Toutes les sessions sont effacées au démarrage : l'appareil perdu, comme tous les autres, est déconnecté.
 
 ## 4. NPM Plus (reverse proxy HTTPS)
 
@@ -112,12 +122,19 @@ Un seul compte pour le foyer, posé par variables d'environnement.
      sur `127.0.0.1`).
    - **NPM sur une autre VM/LXC du même Proxmox** : `CUISINEHUB_BIND` = IP interne de la machine CuisineHub,
      `CUISINEHUB_TRUSTED_PROXY` = IP de la VM/LXC NPM.
+   - **NPM Plus en `network_mode: host` sur le même hôte** : pas de réseau Docker commun possible. `CUISINEHUB_BIND` =
+     IP LAN de l'hôte (le port est publié sur cette IP, et NPM vise cette IP), puis relever l'IP vue par le
+     conteneur (point 5). Si c'est la passerelle Docker (`172.x.0.1`), ne pas la poser : passer au réseau Docker
+     commun.
+
+   Le serveur avertit au démarrage si `CUISINEHUB_TRUSTED_PROXY` couvre plus qu'un /24 (IPv4) ou un /64 (IPv6).
 
    Dans les deux cas, NPM doit transmettre l'hôte avec le port si HTTPS n'est pas sur 443 (en-tête
    `Host: domaine:port`), sinon `Origin` ≠ `https://Host` et la connexion répond 403.
 5. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
    - laisser la variable vide, se connecter une fois via NPM Plus, puis lire le journal : la ligne `warn`
-     « connexion refusée : ni proxy HTTPS ni local » porte `ip=<adresse du pair>` : c'est l'adresse à poser ;
+     « connexion refusée : ni proxy HTTPS ni local » porte `ip=<adresse du pair>` : c'est l'adresse à poser, **sauf
+     si c'est une passerelle Docker `172.x.0.1`** (voir l'interdiction au point 4) ;
    - ou `docker network inspect <réseau>` pour lire l'adresse du conteneur NPM Plus. Fixer cette adresse (IP statique
      ou `ipv4_address`) pour qu'elle ne change pas au redémarrage.
 
@@ -142,7 +159,7 @@ On ne pousse jamais directement sur `main` : tout passe par `dev`, et `main` ne 
    gh release create v1.3.0 --verify-tag --title "v1.3.0 : <titre>" --notes "## Ajouté
    - …"
    ```
-   La version est lue par `git describe` au build et renvoyée par `/health` : « 1.3.0 », ou « 1.3.0-3-gabc1234 »
+   La version est lue par `git describe` au build et inscrite dans le journal de démarrage (plus dans `/health`, public) : « 1.3.0 », ou « 1.3.0-3-gabc1234 »
    pour un commit de `main` postérieur au tag. Un build local renvoie « 1.3.0-dev ».
 4. **Portainer** lit le compose sur `main` : un changement du compose n'arrive en production qu'après la fusion.
    Mettre `CUISINEHUB_TAG` sur la nouvelle version, puis « Update the stack » en re-téléchargeant l'image.
