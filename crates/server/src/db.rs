@@ -18,6 +18,13 @@ fn restrict_permissions(path: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
+        // `set_permissions` suivrait le lien et changerait les droits d'un autre fichier.
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
+            anyhow::bail!(
+                "{} est un lien symbolique : refusé",
+                Path::new(&file).display()
+            );
+        }
         match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
             Err(err) if suffix.is_empty() || err.kind() != std::io::ErrorKind::NotFound => {
                 return Err(err)
@@ -42,6 +49,10 @@ impl Database {
     /// # Errors
     /// Si le fichier ne peut être ouvert ou configuré.
     pub fn open(path: &Path) -> Result<Self> {
+        // SQLite suivrait le lien (et créerait sa cible) : refus avant toute ouverture.
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            anyhow::bail!("{} est un lien symbolique : refusé", path.display());
+        }
         let mut conn = Connection::open(path)
             .with_context(|| format!("ouverture de la base {}", path.display()))?;
         // Avant le mode WAL : les nouveaux -wal et -shm reprennent les droits de la base ; ceux d'un
@@ -111,6 +122,30 @@ mod tests {
             .permissions()
             .mode()
             & 0o777
+    }
+
+    #[test]
+    fn symlinked_database_refuses_before_opening() {
+        let dir = tempfile::tempdir().expect("dossier");
+        let path = dir.path().join("cuisinehub.db");
+        let target = dir.path().join("cible.db");
+        std::os::unix::fs::symlink(&target, &path).expect("lien");
+        let err = Database::open(&path).err().expect("refus");
+        assert!(format!("{err:#}").contains("lien symbolique"), "{err:#}");
+        assert!(!target.exists(), "SQLite n'a pas créé la cible du lien");
+    }
+
+    #[test]
+    fn symlinked_side_file_refuses_to_open() {
+        let dir = tempfile::tempdir().expect("dossier");
+        let path = dir.path().join("cuisinehub.db");
+        let target = dir.path().join("ailleurs");
+        std::fs::write(&target, b"").expect("cible");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        std::os::unix::fs::symlink(&target, dir.path().join("cuisinehub.db-wal")).expect("lien");
+        let err = Database::open(&path).err().expect("refus");
+        assert!(format!("{err:#}").contains("lien symbolique"), "{err:#}");
+        assert_eq!(mode(&target), 0o644, "la cible du lien n'est pas modifiée");
     }
 
     #[test]

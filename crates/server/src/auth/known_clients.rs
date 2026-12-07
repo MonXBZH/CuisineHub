@@ -10,6 +10,9 @@ use rusqlite::{Transaction, params};
 use super::limiter::KNOWN_KEYS_MAX;
 use crate::db::Database;
 
+/// Un client sans connexion réussie depuis 90 jours perd son exemption du verrou global.
+pub const KNOWN_CLIENT_MAX_AGE_SECS: i64 = 90 * 24 * 3600;
+
 /// Enregistre ou rafraîchit `key`, puis ne garde que les `KNOWN_KEYS_MAX` plus récentes.
 pub(super) fn remember(tx: &Transaction, key: IpAddr, now: i64) -> Result<()> {
     tx.execute(
@@ -19,6 +22,11 @@ pub(super) fn remember(tx: &Transaction, key: IpAddr, now: i64) -> Result<()> {
     )
     .context("enregistrement du client connu")?;
     tx.execute(
+        "DELETE FROM known_clients WHERE last_success < ?1",
+        [now - KNOWN_CLIENT_MAX_AGE_SECS],
+    )
+    .context("purge des clients connus anciens")?;
+    tx.execute(
         "DELETE FROM known_clients WHERE key NOT IN
          (SELECT key FROM known_clients ORDER BY last_success DESC, rowid DESC LIMIT ?1)",
         [i64::try_from(KNOWN_KEYS_MAX)?],
@@ -27,17 +35,20 @@ pub(super) fn remember(tx: &Transaction, key: IpAddr, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// Clés connues, la plus ancienne en tête.
+/// Clés connues depuis moins de 90 jours à `now`, la plus ancienne en tête.
 ///
 /// # Errors
 /// Si la base échoue.
-pub fn load_known_clients(db: &Database) -> Result<Vec<IpAddr>> {
+pub fn load_known_clients(db: &Database, now: i64) -> Result<Vec<IpAddr>> {
     db.with_conn(|conn| {
         let mut stmt = conn
-            .prepare("SELECT key FROM known_clients ORDER BY last_success, rowid")
+            .prepare(
+                "SELECT key FROM known_clients WHERE last_success >= ?1 \
+                 ORDER BY last_success, rowid",
+            )
             .context("lecture des clients connus")?;
         let keys = stmt
-            .query_map([], |r| r.get::<_, String>(0))
+            .query_map([now - KNOWN_CLIENT_MAX_AGE_SECS], |r| r.get::<_, String>(0))
             .context("lecture des clients connus")?
             .collect::<Result<Vec<_>, _>>()
             .context("lecture des clients connus")?;
@@ -66,7 +77,7 @@ mod tests {
         create_replacing(&db, None, 100, Some(ip(1))).unwrap();
         drop(db);
         let reopened = Database::open(&dir.path().join("t.db")).unwrap();
-        assert_eq!(load_known_clients(&reopened).unwrap(), vec![ip(1)]);
+        assert_eq!(load_known_clients(&reopened, 300).unwrap(), vec![ip(1)]);
     }
 
     #[test]
@@ -75,7 +86,7 @@ mod tests {
         create_replacing(&db, None, 100, Some(ip(1))).unwrap();
         create_replacing(&db, None, 200, Some(ip(2))).unwrap();
         create_replacing(&db, None, 300, Some(ip(1))).unwrap();
-        assert_eq!(load_known_clients(&db).unwrap(), vec![ip(2), ip(1)]);
+        assert_eq!(load_known_clients(&db, 300).unwrap(), vec![ip(2), ip(1)]);
     }
 
     #[test]
@@ -84,7 +95,7 @@ mod tests {
         for n in 0..40 {
             create_replacing(&db, None, 100 + i64::from(n), Some(ip(n))).unwrap();
         }
-        let kept = load_known_clients(&db).unwrap();
+        let kept = load_known_clients(&db, 300).unwrap();
         assert_eq!(kept.len(), KNOWN_KEYS_MAX);
         assert_eq!(kept.first(), Some(&ip(8)));
         assert_eq!(kept.last(), Some(&ip(39)));
@@ -94,7 +105,28 @@ mod tests {
     fn a_session_without_client_key_records_nothing() {
         let (_d, db) = db();
         create_replacing(&db, None, 100, None).unwrap();
-        assert_eq!(load_known_clients(&db).unwrap().len(), 0);
+        assert_eq!(load_known_clients(&db, 300).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn keys_older_than_90_days_are_ignored() {
+        let (_d, db) = db();
+        let now = 100 + KNOWN_CLIENT_MAX_AGE_SECS + 1;
+        create_replacing(&db, None, 100, Some(ip(1))).unwrap();
+        create_replacing(&db, None, now - 10, Some(ip(2))).unwrap();
+        assert_eq!(load_known_clients(&db, now).unwrap(), vec![ip(2)]);
+    }
+
+    #[test]
+    fn remembering_purges_rows_older_than_90_days() {
+        let (_d, db) = db();
+        let now = 100 + KNOWN_CLIENT_MAX_AGE_SECS + 1;
+        create_replacing(&db, None, 100, Some(ip(1))).unwrap();
+        create_replacing(&db, None, now, Some(ip(2))).unwrap();
+        let rows: i64 = db
+            .with_conn(|c| Ok(c.query_row("SELECT count(*) FROM known_clients", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[test]
@@ -103,7 +135,7 @@ mod tests {
         create_replacing(&db, None, 100, Some(ip(1))).unwrap();
         crate::auth::prepare_sessions(&db, [1; 32], 100).unwrap();
         crate::auth::prepare_sessions(&db, [2; 32], 100).unwrap();
-        assert_eq!(load_known_clients(&db).unwrap(), vec![ip(1)]);
+        assert_eq!(load_known_clients(&db, 300).unwrap(), vec![ip(1)]);
     }
 
     #[tokio::test]
@@ -112,7 +144,7 @@ mod tests {
         use std::time::Instant;
         let (_d, db) = db();
         create_replacing(&db, None, 100, Some(ip(1))).unwrap();
-        let limiter = Limiter::with_known(load_known_clients(&db).unwrap());
+        let limiter = Limiter::with_known(load_known_clients(&db, 300).unwrap());
         let t = Instant::now();
         for n in 0..50 {
             limiter.reserve(ip(10_000 + n), t).unwrap().fail(t);

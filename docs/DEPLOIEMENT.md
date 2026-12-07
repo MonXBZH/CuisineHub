@@ -43,7 +43,11 @@ inscriptibles), aucune capacité Linux, utilisateur non-root, limites de mémoir
 plafonnés à 3 × 10 Mo. Son état de santé (`docker ps`, Portainer) vient de `cuisinehub-server healthcheck`.
 
 Au démarrage, le serveur restreint la base SQLite (et ses fichiers `-wal` et `-shm`) au propriétaire (0600) : si les droits
-du fichier ne peuvent pas être restreints, il refuse de démarrer (vérifier le propriétaire du volume `/data`).
+du fichier ne peuvent pas être restreints, il refuse de démarrer (vérifier le propriétaire du volume `/data`). Il refuse
+aussi une base, un `-wal` ou un `-shm` qui serait un lien symbolique.
+
+Après 50 échecs en 15 minutes (toutes adresses confondues), seuls les réseaux qui se sont déjà connectés avec succès
+dans les 90 derniers jours peuvent encore essayer ; cette liste survit aux redémarrages et au changement de compte.
 
 ## 2. Variante Portainer (images prêtes, aucun build sur le serveur)
 
@@ -65,7 +69,10 @@ construites par GitHub et publiées sur son registre (ghcr.io) :
 
 4. **Mise à jour** : régler `CUISINEHUB_TAG` sur la nouvelle version, puis « Update the stack » en cochant
    « Re-pull image ». Le volume est conservé ; Portainer le préfixe du nom de la stack : `<stack>_cuisinehub-data`
-   (c'est lui qu'il faut sauvegarder).
+   (c'est lui qu'il faut sauvegarder). **Sauvegarder `/data/cuisinehub.db` avant chaque mise à jour**, stack arrêtée (en marche, des écritures
+   récentes peuvent encore être dans `cuisinehub.db-wal`) : une
+   nouvelle version peut faire évoluer le schéma de la base, et l'ancienne image refuse alors de démarrer dessus ;
+   revenir en arrière demande de restaurer cette sauvegarde avec l'ancien tag.
 
 ## 3. Compte et connexion
 
@@ -128,10 +135,12 @@ redéployer. Toutes les sessions sont effacées au démarrage : l'appareil perdu
    - **NPM Plus en `network_mode: host` sur le même hôte** : CuisineHub aussi en `network_mode: host`, avec
      `CUISINEHUB_ADDR=127.0.0.1:8080` (le port n'est alors joignable que depuis l'hôte) et
      `CUISINEHUB_TRUSTED_PROXY=127.0.0.1` ; NPM vise `127.0.0.1:8080`. Ne jamais poser la passerelle Docker.
+     Retirer alors la section `ports:` du compose (sans effet en mode host). Limite : tout processus de l'hôte passe
+     pour le proxy et peut forger `X-Forwarded-For` ; à réserver à un hôte où ne tourne rien d'autre de non fiable.
 
    Le serveur avertit au démarrage si `CUISINEHUB_TRUSTED_PROXY` couvre plus qu'un /24 (IPv4) ou un /64 (IPv6).
 
-   Dans les deux cas, NPM doit transmettre l'hôte avec le port si HTTPS n'est pas sur 443 (en-tête
+   Dans tous les cas, NPM doit transmettre l'hôte avec le port si HTTPS n'est pas sur 443 (en-tête
    `Host: domaine:port`), sinon `Origin` ≠ `https://Host` et la connexion répond 403.
 5. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
    - laisser la variable vide, se connecter une fois via NPM Plus, puis lire le journal : la ligne `warn`

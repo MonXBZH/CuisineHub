@@ -577,7 +577,9 @@ async fn successful_login_is_remembered_and_passes_the_global_lock_after_a_resta
         )
         .await;
     assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
-    let known = cuisinehub_server::auth::load_known_clients(&hub.db).expect("liste");
+    let known =
+        cuisinehub_server::auth::load_known_clients(&hub.db, cuisinehub_server::auth::unix_now())
+            .expect("liste");
     assert_eq!(
         known,
         vec!["203.0.113.9".parse::<std::net::IpAddr>().expect("ip")]
