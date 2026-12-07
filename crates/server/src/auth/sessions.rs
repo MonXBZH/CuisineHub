@@ -49,6 +49,19 @@ impl SessionToken {
 /// # Errors
 /// Si le hasard système ou la base échoue.
 pub fn create(db: &Database, now: i64) -> Result<SessionToken> {
+    create_replacing(db, None, now)
+}
+
+/// Crée une session et supprime `previous` dans la même transaction : si la création échoue,
+/// l'ancienne session survit.
+///
+/// # Errors
+/// Si le hasard système ou la base échoue.
+pub fn create_replacing(
+    db: &Database,
+    previous: Option<&SessionToken>,
+    now: i64,
+) -> Result<SessionToken> {
     let mut bytes = [0_u8; TOKEN_BYTES];
     getrandom::fill(&mut bytes).map_err(|e| anyhow!("hasard système indisponible : {e}"))?;
     let hex = bytes.iter().fold(String::new(), |mut s, b| {
@@ -57,11 +70,17 @@ pub fn create(db: &Database, now: i64) -> Result<SessionToken> {
     });
     let token = SessionToken(Secret::new(hex));
     db.with_conn(|conn| {
-        conn.execute(
+        let tx = conn.transaction().context("ouverture de la transaction")?;
+        if let Some(old) = previous {
+            tx.execute("DELETE FROM sessions WHERE token_hash = ?1", [old.key()])
+                .context("révocation de l'ancienne session")?;
+        }
+        tx.execute(
             "INSERT INTO sessions (token_hash, created_at, last_used_at, expires_at) VALUES (?1, ?2, ?2, ?3)",
             params![token.key(), now, now + SLIDING_SECS],
         )
-        .context("création de la session")
+        .context("création de la session")?;
+        tx.commit().context("validation de la transaction")
     })?;
     Ok(token)
 }

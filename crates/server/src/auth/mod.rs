@@ -17,8 +17,8 @@ pub use credentials::{
 pub use limiter::{Attempt, GLOBAL_MAX, LOCK, Limiter, PER_IP_MAX, WINDOW};
 pub use secret::Secret;
 pub use sessions::{
-    ABSOLUTE_SECS, SLIDING_SECS, SessionToken, TOUCH_EVERY_SECS, create, prepare_sessions,
-    purge_expired, reset_if_credentials_changed, revoke, validate,
+    ABSOLUTE_SECS, SLIDING_SECS, SessionToken, TOUCH_EVERY_SECS, create, create_replacing,
+    prepare_sessions, purge_expired, reset_if_credentials_changed, revoke, validate,
 };
 
 pub use guard::unix_now;

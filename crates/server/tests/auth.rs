@@ -117,8 +117,11 @@ async fn log_in(hub: &Hub, visitor: &str) -> String {
     session_cookie(&response)
 }
 
+/// GET d'un navigateur passé par le proxy (HTTPS), avec son cookie.
 fn get_with_cookie(uri: &str, cookie: &str) -> Request<Body> {
     Request::get(uri)
+        .header("x-forwarded-for", "203.0.113.7")
+        .header("x-forwarded-proto", "https")
         .header(header::COOKIE, cookie)
         .body(Body::empty())
         .expect("requête")
@@ -185,6 +188,41 @@ async fn session_cookie_opens_home() {
     let response = hub.send(PROXY_PEER, get_with_cookie("/", &cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(text(response).await.contains("Se déconnecter"));
+}
+
+#[tokio::test]
+async fn session_is_refused_outside_https_proxy_and_local() {
+    let hub = hub();
+    let cookie = log_in(&hub, "203.0.113.7").await;
+    // Direct depuis le réseau, sans proxy : le cookie ne vaut rien.
+    let direct = Request::get("/")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("requête");
+    assert_eq!(
+        hub.send("192.168.1.9:1", direct).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    // Via le proxy mais en HTTP clair : refusé aussi.
+    let plain = Request::get("/")
+        .header("x-forwarded-for", "203.0.113.7")
+        .header("x-forwarded-proto", "http")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("requête");
+    assert_eq!(
+        hub.send(PROXY_PEER, plain).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    // En local (boucle locale, sans en-tête de transfert) : accepté.
+    let local = Request::get("/")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("requête");
+    assert_eq!(
+        hub.send("127.0.0.1:1", local).await.status(),
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -353,6 +391,26 @@ async fn login_revokes_the_previous_session() {
     assert!(header_of(stale.headers(), "location").starts_with("/login"));
     let fresh = hub.send(PROXY_PEER, get_with_cookie("/", &new)).await;
     assert_eq!(fresh.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn failed_session_creation_keeps_the_previous_session() {
+    let hub = hub();
+    let old = log_in(&hub, "203.0.113.7").await;
+    hub.db
+        .with_conn(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TRIGGER no_insert BEFORE INSERT ON sessions \
+                 BEGIN SELECT RAISE(ABORT, 'création interdite'); END",
+            )?)
+        })
+        .expect("déclencheur posé");
+    let response = hub
+        .send(PROXY_PEER, login_with_cookie("203.0.113.7", &old))
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let still = hub.send(PROXY_PEER, get_with_cookie("/", &old)).await;
+    assert_eq!(still.status(), StatusCode::OK, "l'ancienne session survit");
 }
 
 #[tokio::test]

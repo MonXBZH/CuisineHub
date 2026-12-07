@@ -18,8 +18,8 @@ use zeroize::Zeroizing;
 use super::guard::{COOKIE_NAME, blocking_outcome, require_session, session_token, unix_now};
 use super::pages::{home_page, login_page};
 use super::{
-    ClientInfo, Credentials, Limiter, SessionToken, TrustedProxy, client_info, create, may_log_in,
-    purge_expired, revoke, safe_next, same_origin,
+    ClientInfo, Credentials, Limiter, SessionToken, TrustedProxy, client_info, create_replacing,
+    may_log_in, purge_expired, revoke, safe_next, same_origin,
 };
 use crate::{AppState, Config};
 
@@ -209,11 +209,8 @@ async fn open_session(state: AppState, previous: Option<SessionToken>, next: &st
         if let Err(err) = purge_expired(&db, now) {
             tracing::warn!(error = %err, "purge des sessions expirées impossible");
         }
-        // L'ancienne session ne survit pas à une nouvelle connexion.
-        if let Some(old) = previous {
-            revoke(&db, &old)?;
-        }
-        create(&db, now)
+        // L'ancienne session ne survit pas à une nouvelle connexion, sauf si la création échoue.
+        create_replacing(&db, previous.as_ref(), now)
     })
     .await;
     match blocking_outcome(created, "création de session") {

@@ -1,6 +1,7 @@
 //! Contexte de requête : provenance réelle, connexion permise, `next` sûr, même origine.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
 use axum::http::{HeaderMap, header};
@@ -74,6 +75,14 @@ pub struct ClientInfo {
     pub local: bool,
 }
 
+/// L'avertissement « sans X-Forwarded-For » n'est journalisé qu'une fois par processus.
+static WARNED_NO_FORWARDED_FOR: AtomicBool = AtomicBool::new(false);
+
+/// `true` au premier appel sur `flag`, `false` ensuite.
+fn first_time(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::Relaxed)
+}
+
 /// Déduit le visiteur ; `X-Forwarded-*` n'est cru que du proxy de confiance.
 #[must_use]
 pub fn client_info(
@@ -96,9 +105,11 @@ pub fn client_info(
         .and_then(|v| v.parse::<IpAddr>().ok())
         .map_or_else(
             || {
-                tracing::warn!(
-                    "proxy de confiance sans X-Forwarded-For lisible : tous les visiteurs partagent la même limite"
-                );
+                if first_time(&WARNED_NO_FORWARDED_FOR) {
+                    tracing::warn!(
+                        "proxy de confiance sans X-Forwarded-For lisible : tous les visiteurs partagent la même limite"
+                    );
+                }
                 peer_ip
             },
             |ip| ip.to_canonical(),
@@ -306,6 +317,14 @@ mod tests {
             assert_eq!(info.ip, "10.0.0.5".parse::<IpAddr>().expect("ip"));
             assert!(info.via_proxy);
         }
+    }
+
+    #[test]
+    fn a_warning_flag_fires_once() {
+        let flag = AtomicBool::new(false);
+        assert!(first_time(&flag));
+        assert!(!first_time(&flag));
+        assert!(!first_time(&flag));
     }
 
     #[test]

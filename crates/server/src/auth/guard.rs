@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 
-use super::{SessionToken, client_info, same_origin, validate};
+use super::{ClientInfo, SessionToken, client_info, may_log_in, same_origin, validate};
 use crate::AppState;
 
 /// Nom du cookie de session (`__Host-` : `Secure`, `Path=/`, sans `Domain`).
@@ -64,12 +64,11 @@ fn anonymous(req: &Request) -> Response {
 }
 
 /// Protection CSRF : toute méthode non sûre doit venir de ce site.
-fn origin_allowed(state: &AppState, peer: SocketAddr, req: &Request) -> bool {
+fn origin_allowed(info: &ClientInfo, req: &Request) -> bool {
     if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         return true;
     }
-    let info = client_info(peer, req.headers(), state.auth.trusted_proxy.as_ref());
-    let ok = same_origin(req.headers(), &info);
+    let ok = same_origin(req.headers(), info);
     if !ok {
         tracing::warn!(ip = %info.ip, "requête refusée : origine différente ou absente");
     }
@@ -105,11 +104,17 @@ pub async fn require_session(
     let Some(token) = session_token(req.headers()) else {
         return anonymous(&req);
     };
+    // Même règle que `/login` : une session ne se présente ni en HTTP clair ni hors du proxy.
+    let info = client_info(peer, req.headers(), state.auth.trusted_proxy.as_ref());
+    if !may_log_in(&info) {
+        tracing::warn!(ip = %info.ip, "session refusée : ni proxy HTTPS ni local");
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let db = state.db.clone();
     let checked = tokio::task::spawn_blocking(move || validate(&db, &token, unix_now())).await;
     match blocking_outcome(checked, "vérification de session") {
         Ok(true) => {
-            if !origin_allowed(&state, peer, &req) {
+            if !origin_allowed(&info, &req) {
                 return StatusCode::FORBIDDEN.into_response();
             }
             next.run(req).await
