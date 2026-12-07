@@ -32,7 +32,7 @@ const BAD_LOGIN: &str = "Identifiant ou mot de passe incorrect";
 pub struct AuthState {
     credentials: Credentials,
     limiter: Limiter,
-    trusted_proxy: Option<TrustedProxy>,
+    pub(super) trusted_proxy: Option<TrustedProxy>,
     /// Une seule vérification argon2 à la fois (mémoire et processeur bornés).
     verify_slots: Semaphore,
 }
@@ -77,7 +77,7 @@ async fn security_headers(mut response: Response) -> Response {
     );
     h.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -211,16 +211,9 @@ async fn open_session(state: AppState, next: &str) -> Response {
     }
 }
 
-async fn logout(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
+async fn logout(State(state): State<AppState>, req: Request) -> Response {
     let headers = req.headers();
-    let info = client_info(peer, headers, state.auth.trusted_proxy.as_ref());
-    if !origin_ok(headers, &info) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+    // L'origine a déjà été contrôlée par `require_session`.
     if let Some(token) = session_token(headers) {
         let db = state.db.clone();
         let revoked = tokio::task::spawn_blocking(move || revoke(&db, &token)).await;

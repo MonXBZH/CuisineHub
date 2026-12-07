@@ -1,7 +1,7 @@
 //! Serveur du hub `CuisineHub` : API HTTP (axum) et base SQLite.
 //!
-//! Squelette de déploiement : configuration, base, santé. Les routes métier (stock, recettes,
-//! planning, courses) arrivent en phase 2, sur la logique de `cuisine-core`.
+//! Configuration, base, santé et connexion par compte unique (`auth`). Les routes métier (stock,
+//! recettes, planning, courses) arrivent en phase 2, sur la logique de `cuisine-core`.
 
 pub mod auth;
 mod config;

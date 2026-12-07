@@ -97,7 +97,7 @@ impl Credentials {
             ),
         };
         let credentials = Self {
-            user: Secret::new(user),
+            user: Secret::new(user.trim().to_owned()),
             phc: Secret::new(phc),
             source,
         };
@@ -210,6 +210,13 @@ mod tests {
             .expect_err(bad);
             assert!(err.to_string().contains("empreinte illisible"), "{bad}");
         }
+    }
+
+    #[test]
+    fn user_is_trimmed_like_the_hash() {
+        let hash = hash_of("secret");
+        let (c, _) = creds(&[(USER_VAR, "marie\r"), (HASH_VAR, &hash)]).expect("démarre");
+        assert!(c.verify("marie", "secret"));
     }
 
     #[test]

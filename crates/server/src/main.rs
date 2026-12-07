@@ -1,5 +1,6 @@
 //! Point d'entrée : `cuisinehub-server` lance le serveur, `cuisinehub-server healthcheck`
-//! sonde un serveur déjà lancé (code de sortie 0 = en bonne santé).
+//! sonde un serveur déjà lancé (code de sortie 0 = en bonne santé), `cuisinehub-server
+//! hash-password` produit l'empreinte argon2 du mot de passe.
 
 use std::io::IsTerminal;
 use std::net::SocketAddr;

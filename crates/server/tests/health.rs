@@ -1,6 +1,7 @@
 //! Route de santé et sonde `healthcheck` utilisée par Docker.
 
 use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode};
 use cuisinehub_server::{Config, Database, app, probe};
 use http_body_util::BodyExt;
@@ -49,7 +50,9 @@ async fn health_reports_ok_with_working_database() {
 #[tokio::test]
 async fn unknown_route_requires_login_first() {
     let (_dir, db) = temp_db();
+    let peer: std::net::SocketAddr = "192.168.1.9:1".parse().expect("adresse");
     let response = app(db, &test_config())
+        .layer(MockConnectInfo(peer))
         .oneshot(Request::get("/nope").body(Body::empty()).expect("requête"))
         .await
         .expect("réponse");

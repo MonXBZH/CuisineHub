@@ -124,8 +124,12 @@ pub fn may_log_in(info: &ClientInfo) -> bool {
 /// Chemin local sûr pour une redirection, sinon `/`.
 #[must_use]
 pub fn safe_next(raw: Option<&str>) -> String {
-    raw.filter(|r| is_local_path(r) && percent_decode(r).is_some_and(|d| is_local_path(&d)))
-        .map_or_else(|| "/".to_owned(), str::to_owned)
+    raw.filter(|r| {
+        r.is_ascii()
+            && is_local_path(r)
+            && percent_decode(r).is_some_and(|d| d.is_ascii() && is_local_path(&d))
+    })
+    .map_or_else(|| "/".to_owned(), str::to_owned)
 }
 
 /// Commence par `/`, pas suivi de `/` ni `\`, sans `\` ni caractère de contrôle.
@@ -307,6 +311,9 @@ mod tests {
             Some("/a%0d%0aSet-Cookie:x"),
             Some("/a\u{7}"),
             Some("/a%ffb"),
+            Some("/é"),
+            Some("%2F%C3%A9"),
+            Some("/%C3%A9"),
         ];
         for raw in bad {
             assert_eq!(safe_next(raw), "/", "{raw:?}");

@@ -331,6 +331,33 @@ async fn logout_needs_same_origin() {
 }
 
 #[tokio::test]
+async fn guard_blocks_unsafe_methods_from_other_origins() {
+    let hub = hub();
+    let cookie = log_in(&hub, "203.0.113.7").await;
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        let forged = Request::builder()
+            .method(method)
+            .uri("/inconnue")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "https://evil.example")
+            .header("x-forwarded-for", "203.0.113.7")
+            .header("x-forwarded-proto", "https")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .expect("requête");
+        let response = hub.send(PROXY_PEER, forged).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method}");
+        // Bonne origine : le garde laisse passer (la route n'existe pas : 404).
+        let genuine = via_proxy(method, "/inconnue", "203.0.113.7")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .expect("requête");
+        let response = hub.send(PROXY_PEER, genuine).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
+    }
+}
+
+#[tokio::test]
 async fn malformed_cookies_are_anonymous() {
     let hub = hub();
     let huge = format!("{COOKIE_NAME}={}", "a".repeat(10 * 1024));
@@ -383,7 +410,7 @@ async fn security_headers_present() {
             header_of(h, "content-security-policy"),
             "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"
         );
-        assert_eq!(header_of(h, "referrer-policy"), "no-referrer");
+        assert_eq!(header_of(h, "referrer-policy"), "same-origin");
         assert_eq!(header_of(h, "x-content-type-options"), "nosniff");
     }
 }

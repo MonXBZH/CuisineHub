@@ -1,14 +1,15 @@
 //! Middleware : toute route protégée exige une session valable (échec = fermé).
 
 use std::fmt::Write;
+use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 
-use super::{SessionToken, validate};
+use super::{SessionToken, client_info, same_origin, validate};
 use crate::AppState;
 
 /// Nom du cookie de session (`__Host-` : `Secure`, `Path=/`, sans `Domain`).
@@ -62,20 +63,43 @@ fn anonymous(req: &Request) -> Response {
     Redirect::to(&format!("/login?next={}", encode(back))).into_response()
 }
 
+/// Protection CSRF : toute méthode non sûre doit venir de ce site.
+fn origin_allowed(state: &AppState, peer: SocketAddr, req: &Request) -> bool {
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return true;
+    }
+    let info = client_info(peer, req.headers(), state.auth.trusted_proxy.as_ref());
+    let ok = same_origin(req.headers(), &info);
+    if !ok {
+        tracing::warn!(ip = %info.ip, "requête refusée : origine différente ou absente");
+    }
+    ok
+}
+
 fn unavailable() -> Response {
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
 /// Laisse passer une session valable ; sinon 401 (API), 303 vers la connexion, ou 503 si la
 /// base ne peut pas répondre (jamais d'accès accordé par défaut).
-pub async fn require_session(State(state): State<AppState>, req: Request, next: Next) -> Response {
+pub async fn require_session(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
     let Some(token) = session_token(req.headers()) else {
         return anonymous(&req);
     };
     let db = state.db.clone();
     let checked = tokio::task::spawn_blocking(move || validate(&db, &token, unix_now())).await;
     match checked {
-        Ok(Ok(true)) => next.run(req).await,
+        Ok(Ok(true)) => {
+            if !origin_allowed(&state, peer, &req) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            next.run(req).await
+        }
         Ok(Ok(false)) => anonymous(&req),
         Ok(Err(err)) => {
             tracing::error!(error = %err, "vérification de session impossible");
