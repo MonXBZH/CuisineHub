@@ -14,6 +14,8 @@ pub const GLOBAL_MAX: usize = 50;
 pub const WINDOW: Duration = Duration::from_mins(15);
 /// Durée du blocage une fois la limite atteinte.
 pub const LOCK: Duration = Duration::from_mins(15);
+/// Clés (IPv4 ou /64) ayant réussi une connexion, exemptées du verrou global.
+const KNOWN_KEYS_MAX: usize = 32;
 /// Intervalle minimal entre deux balayages complets de la table.
 const SWEEP_EVERY: Duration = Duration::from_mins(1);
 
@@ -74,6 +76,9 @@ impl Bucket {
 struct State {
     per_ip: HashMap<IpAddr, Bucket>,
     global: Bucket,
+    /// Clés ayant réussi une connexion, la plus ancienne en tête.
+    // shortcut: liste perdue au redémarrage, à persister si le blocage global devient fréquent.
+    known: VecDeque<IpAddr>,
     last_sweep: Option<Instant>,
 }
 
@@ -128,7 +133,12 @@ impl Limiter {
         let bucket = state.per_ip.entry(ip).or_default();
         bucket.purge(now);
         let ip_wait = bucket.wait(now, PER_IP_MAX);
-        let global_wait = state.global.wait(now, GLOBAL_MAX);
+        // Le verrou global ne vise pas les clés qui ont déjà réussi ; leur limite propre reste.
+        let global_wait = if state.known.contains(&ip) {
+            None
+        } else {
+            state.global.wait(now, GLOBAL_MAX)
+        };
         if let Some(wait) = ip_wait.max(global_wait) {
             if state
                 .per_ip
@@ -180,6 +190,11 @@ impl Attempt {
         let mut state = lock(&self.state);
         state.global.release(self.reserved);
         state.global.unlock_if_below(GLOBAL_MAX);
+        state.known.retain(|k| *k != self.ip);
+        state.known.push_back(self.ip);
+        if state.known.len() > KNOWN_KEYS_MAX {
+            state.known.pop_front();
+        }
         if let Some(b) = state.per_ip.get_mut(&self.ip) {
             b.release(self.reserved);
             b.unlock_if_below(PER_IP_MAX);
@@ -204,6 +219,8 @@ impl Attempt {
 impl Drop for Attempt {
     fn drop(&mut self) {
         if !self.done {
+            tracing::warn!(ip = %self.ip, "essai abandonné");
+            // shortcut: horloge lue ici (Drop n'a pas de paramètre), seul écart à « temps passé en paramètre ».
             self.record_failure(Instant::now());
         }
     }
@@ -301,12 +318,63 @@ mod tests {
     #[test]
     fn dropped_attempt_locks_from_the_present_not_from_the_reservation() {
         // Réservé il y a 10 min : le blocage part de maintenant, pas d'il y a 10 min.
-        let past = Instant::now().checked_sub(10 * MIN).expect("horloge");
+        // Sans 10 min de démarrage de l'horloge monotone, l'instant passé n'existe pas : rien à vérifier.
+        let Some(past) = Instant::now().checked_sub(10 * MIN) else {
+            return;
+        };
         let l = Limiter::new();
         for _ in 0..5 {
             drop(l.reserve(ip(1), past).unwrap());
         }
         assert!(l.reserve(ip(1), past + 20 * MIN).is_err());
+    }
+
+    /// Verrouille le filet global avec 50 échecs d'IP sans rapport.
+    fn lock_global(l: &Limiter, at: Instant) {
+        for n in 0..50 {
+            fail_n(l, ip(10_000 + n), 1, at);
+        }
+    }
+
+    #[test]
+    fn known_key_passes_under_the_global_lock_but_stays_limited() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        l.reserve(ip(1), t).unwrap().succeed();
+        lock_global(&l, t);
+        assert!(l.reserve(ip(2), t).is_err(), "clé inconnue bloquée");
+        fail_n(&l, ip(1), 5, t);
+        assert!(l.reserve(ip(1), t).is_err(), "limite par clé conservée");
+    }
+
+    #[test]
+    fn known_key_is_allowed_while_global_is_locked() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        l.reserve(ip(1), t).unwrap().succeed();
+        lock_global(&l, t);
+        assert!(l.global_locked(t));
+        assert!(l.reserve(ip(1), t).is_ok());
+    }
+
+    #[test]
+    fn known_keys_are_bounded_to_32_oldest_leaves() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        for n in 0..=32 {
+            l.reserve(ip(n), t).unwrap().succeed();
+        }
+        lock_global(&l, t);
+        assert!(l.reserve(ip(0), t).is_err(), "la plus ancienne est sortie");
+        for n in 1..=32 {
+            assert!(l.reserve(ip(n), t).is_ok(), "clé {n}");
+        }
+    }
+
+    #[test]
+    fn known_ipv6_key_is_the_slash_64() {
+        let (l, t) = (Limiter::new(), Instant::now());
+        let host = |n: u16| IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, n));
+        l.reserve(host(1), t).unwrap().succeed();
+        lock_global(&l, t);
+        assert!(l.reserve(host(2), t).is_ok());
     }
 
     #[test]

@@ -35,7 +35,7 @@ pub struct AuthState {
     limiter: Limiter,
     pub(super) trusted_proxy: Option<TrustedProxy>,
     /// Une seule vérification argon2 à la fois (mémoire et processeur bornés).
-    verify_slots: Semaphore,
+    verify_slots: Arc<Semaphore>,
 }
 
 impl AuthState {
@@ -46,7 +46,7 @@ impl AuthState {
             credentials: config.credentials.clone(),
             limiter: Limiter::new(),
             trusted_proxy: config.trusted_proxy,
-            verify_slots: Semaphore::new(1),
+            verify_slots: Arc::new(Semaphore::new(1)),
         }
     }
 }
@@ -140,6 +140,8 @@ async fn login_submit(
     headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
+    // Dès l'entrée : tous les retours anticipés effacent le mot de passe quand c'est possible.
+    let password = Zeroizing::new(form.password);
     let auth = Arc::clone(&state.auth);
     let info = client_info(peer, &headers, auth.trusted_proxy.as_ref());
     let next = safe_next(form.next.as_deref());
@@ -162,16 +164,7 @@ async fn login_submit(
             return refuse(StatusCode::TOO_MANY_REQUESTS, &minutes_label(wait), &next);
         }
     };
-    let Ok(verify_slot) = auth.verify_slots.acquire().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let checker = Arc::clone(&auth);
-    let password = Zeroizing::new(form.password);
-    let verified =
-        tokio::task::spawn_blocking(move || checker.credentials.verify(&form.user, &password))
-            .await;
-    // Le calcul argon2 est fini : le permis ne doit pas attendre la base.
-    drop(verify_slot);
+    let verified = verify_blocking(&auth, form.user, password).await;
     match verified {
         Ok(true) => attempt.succeed(),
         Ok(false) => {
@@ -179,12 +172,33 @@ async fn login_submit(
             tracing::warn!(ip = %info.ip, "échec de connexion");
             return refuse(StatusCode::UNAUTHORIZED, BAD_LOGIN, &next);
         }
-        Err(err) => {
-            tracing::error!(error = %err, "vérification du mot de passe interrompue");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+        Err(status) => return status.into_response(),
     }
     open_session(state, session_token(&headers), &next).await
+}
+
+/// Vérifie le couple hors du runtime, une vérification à la fois.
+///
+/// Le permis voyage dans la tâche bloquante : si le client coupe, le calcul (non annulable)
+/// continue et garde sa place jusqu'à sa fin.
+async fn verify_blocking(
+    auth: &Arc<AuthState>,
+    user: String,
+    password: Zeroizing<String>,
+) -> Result<bool, StatusCode> {
+    let Ok(permit) = Arc::clone(&auth.verify_slots).acquire_owned().await else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let checker = Arc::clone(auth);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        checker.credentials.verify(&user, &password)
+    })
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, "vérification du mot de passe interrompue");
+        StatusCode::SERVICE_UNAVAILABLE
+    })
 }
 
 async fn open_session(state: AppState, previous: Option<SessionToken>, next: &str) -> Response {
@@ -230,4 +244,50 @@ async fn logout(State(state): State<AppState>, req: Request) -> Response {
         .headers_mut()
         .insert(header::SET_COOKIE, session_cookie("", 0));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn auth() -> Arc<AuthState> {
+        let config = Config::from_lookup(|key| match key {
+            "CUISINEHUB_USER" => Some("marie".to_owned()),
+            "CUISINEHUB_PASSWORD" => Some("un-mot-de-passe-long".to_owned()),
+            _ => None,
+        })
+        .expect("configuration");
+        Arc::new(AuthState::new(&config))
+    }
+
+    #[tokio::test]
+    async fn argon2_slot_is_held_until_the_computation_ends_even_if_the_handler_is_dropped() {
+        let auth = auth();
+        let task = tokio::spawn({
+            let auth = Arc::clone(&auth);
+            async move {
+                verify_blocking(&auth, "marie".to_owned(), Zeroizing::new("faux".to_owned())).await
+            }
+        });
+        while auth.verify_slots.available_permits() > 0 {
+            tokio::task::yield_now().await;
+        }
+        // 0 permis : le calcul est lancé. Le client coupe, le futur du handler disparaît.
+        task.abort();
+        let _ = task.await;
+        assert_eq!(
+            auth.verify_slots.available_permits(),
+            0,
+            "le permis a été rendu avant la fin du calcul"
+        );
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while auth.verify_slots.available_permits() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("le permis doit revenir quand le calcul se termine");
+    }
 }
