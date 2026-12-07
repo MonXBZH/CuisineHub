@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 anyhow = "1.0.105"
 argon2 = "0.6"
+getrandom = "0.4"
 axum = "0.8.9"
 rpassword = "7.5"
 rusqlite = { version = "0.43.0", features = ["bundled"] }

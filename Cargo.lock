@@ -213,6 +213,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "getrandom",
  "http-body-util",
  "rpassword",
  "rusqlite",
