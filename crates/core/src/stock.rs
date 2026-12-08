@@ -69,18 +69,82 @@ impl Stock {
         entry.qty += qty;
     }
 
-    /// Retire ce qu'a consommé une recette pour `servings` parts, sans jamais passer sous zéro.
-    pub fn cook(&mut self, recipe: &Recipe, servings: NonZeroU32) {
-        for need in recipe.needs(servings) {
-            if let Some(entry) = self.0.get_mut(&need.product) {
-                entry.qty = entry.qty.saturating_sub(need.qty);
-            }
+    /// Retire jusqu'à `qty` d'un produit, sans passer sous zéro ; renvoie ce qui a vraiment été
+    /// retiré. À zéro, la péremption est effacée.
+    pub fn remove(&mut self, product: &ProductId, qty: Qty) -> Qty {
+        let Some(entry) = self.0.get_mut(product) else {
+            return Qty::ZERO;
+        };
+        let removed = entry.qty.min(qty);
+        entry.qty = entry.qty.saturating_sub(qty);
+        if entry.qty.is_zero() {
+            entry.expires = None;
         }
+        removed
+    }
+
+    /// Fixe (ou efface) la péremption d'un produit déjà suivi ; sans effet sinon.
+    pub fn set_expiry(&mut self, product: &ProductId, date: Option<NaiveDate>) {
+        if let Some(entry) = self.0.get_mut(product) {
+            entry.expires = date;
+        }
+    }
+
+    /// Retire ce qu'a consommé une recette pour `servings` parts, sans jamais passer sous zéro.
+    /// Renvoie les quantités réellement retirées (celles qui ne sont pas nulles).
+    pub fn cook(&mut self, recipe: &Recipe, servings: NonZeroU32) -> Vec<(ProductId, Qty)> {
+        recipe
+            .needs(servings)
+            .into_iter()
+            .filter_map(|need| {
+                let removed = self.remove(&need.product, need.qty);
+                (!removed.is_zero()).then_some((need.product, removed))
+            })
+            .collect()
     }
 }
 
 impl FromIterator<(ProductId, StockEntry)> for Stock {
     fn from_iter<I: IntoIterator<Item = (ProductId, StockEntry)>>(iter: I) -> Self {
         Self(iter.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stocked(qty: Qty, expires: Option<NaiveDate>) -> (Stock, ProductId) {
+        let id = ProductId::new("lait");
+        let stock = Stock::from_iter([(id.clone(), StockEntry { qty, expires })]);
+        (stock, id)
+    }
+
+    #[test]
+    fn remove_never_goes_below_zero_and_clears_expiry() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 20);
+        let (mut stock, id) = stocked(Qty::units(3), day);
+        assert_eq!(stock.remove(&id, Qty::units(1)), Qty::units(1));
+        assert_eq!(stock.get(&id).expect("suivi").expires, day);
+        assert_eq!(stock.remove(&id, Qty::units(5)), Qty::units(2));
+        assert_eq!(stock.qty(&id), Qty::ZERO);
+        assert_eq!(stock.get(&id).expect("suivi").expires, None);
+        assert_eq!(stock.remove(&id, Qty::units(1)), Qty::ZERO);
+        assert_eq!(
+            stock.remove(&ProductId::new("absent"), Qty::units(1)),
+            Qty::ZERO
+        );
+    }
+
+    #[test]
+    fn set_expiry_only_touches_tracked_products() {
+        let (mut stock, id) = stocked(Qty::units(1), None);
+        let day = NaiveDate::from_ymd_opt(2026, 12, 20);
+        stock.set_expiry(&id, day);
+        assert_eq!(stock.get(&id).expect("suivi").expires, day);
+        stock.set_expiry(&id, None);
+        assert_eq!(stock.get(&id).expect("suivi").expires, None);
+        stock.set_expiry(&ProductId::new("absent"), day);
+        assert!(stock.get(&ProductId::new("absent")).is_none());
     }
 }
