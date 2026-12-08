@@ -5,7 +5,7 @@
 //! préfère « ingrédient non suivi » à un rapprochement douteux. Le téléchargement lui-même
 //! (réseau, cadence, cache) vit hors de cette crate.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::num::NonZeroU32;
 use std::sync::LazyLock;
 
@@ -220,7 +220,7 @@ fn ingredients(raw: &[ApiIngredient], catalog: &Catalog) -> Vec<Ingredient> {
 }
 
 fn ingredient(i: &ApiIngredient, catalog: &Catalog) -> Ingredient {
-    let amount = i.amount.as_ref().map(Amount::as_text).unwrap_or_default();
+    let amount = i.amount.as_ref().map_or_default(Amount::as_text);
     let amount = amount
         .strip_suffix(".0")
         .unwrap_or(&amount)
@@ -262,11 +262,17 @@ fn ingredient(i: &ApiIngredient, catalog: &Catalog) -> Ingredient {
 
 /// Nom d'ingrédient → produit du stock. Le mot principal du produit doit apparaître dans le nom,
 /// sinon rien : mieux vaut « non suivi » que faux (« saumon fumé » n'est pas « lardons fumés »).
+///
+/// Le meilleur produit est celui qui reconnaît le plus de mots du nom ; à égalité, celui dont il
+/// reste le moins de mots inutilisés, car il est alors désigné en entier (« pommes » désigne
+/// « Pomme », pas « Pomme de terre »). Deux produits aussi plausibles ne sont pas départagés :
+/// rapprocher au hasard retirerait du stock un produit que personne n'a cuisiné.
 #[must_use]
 pub fn match_ingredient(name: &str, catalog: &Catalog) -> Option<ProductId> {
     let normalized = normalize(name);
     let words: Vec<&str> = significant_words(&normalized).collect();
-    let mut best: Option<(&ProductId, usize)> = None;
+    // (produit, mots du nom reconnus, mots du produit laissés de côté)
+    let mut candidates: Vec<(&ProductId, usize, usize)> = Vec::new();
     for (id, product) in catalog.iter() {
         let head = product.head_word();
         if head.is_empty() || !words.iter().any(|w| prefix_match(w, &head)) {
@@ -277,11 +283,14 @@ pub fn match_ingredient(name: &str, catalog: &Catalog) -> Option<ProductId> {
             .iter()
             .filter(|w| vocab.iter().any(|v| prefix_match(w, v)))
             .count();
-        if score > best.map_or(0, |(_, s)| s) {
-            best = Some((id, score));
+        if score > 0 {
+            candidates.push((id, score, vocab.len().saturating_sub(score)));
         }
     }
-    best.map(|(id, _)| id.clone())
+    let rank = |&(_, score, extra): &(&ProductId, usize, usize)| (Reverse(score), extra);
+    let best = *candidates.iter().min_by_key(|c| rank(c))?;
+    let ambiguous = candidates.iter().filter(|c| rank(c) == rank(&best)).count() > 1;
+    (!ambiguous).then(|| best.0.clone())
 }
 
 static FRACTION_RE: LazyLock<Regex> =

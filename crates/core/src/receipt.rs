@@ -13,9 +13,11 @@ use crate::quantity::{Qty, Unit};
 use crate::stock::Stock;
 use crate::text::{normalize, prefix_match, significant_words};
 
-/// Quantité dans un libellé : « 2.5KG », « 6X1L », « 20CL ».
+/// Quantité dans un libellé : « 2.5KG », « 6X1L », « 20CL », « 1.1K ».
+// shortcut: `K` seul = KG amputé par la coupe des libellés Leclerc à 30 caractères ;
+// à revoir si un libellé fait suivre un nombre d'un K qui ne désigne pas des kilos.
 static QTY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?-u)(?:(\d+)\s*X\s*)?(\d+(?:\.\d+)?)\s*(KG|G|CL|ML|L)\b").expect("regex valide")
+    Regex::new(r"(?-u)(?:(\d+)\s*X\s*)?(\d+(?:\.\d+)?)\s*(KG|K|G|CL|ML|L)\b").expect("regex valide")
 });
 
 /// Nombre de pièces : « X12 ».
@@ -100,7 +102,7 @@ pub fn qty_from_label(raw: &str, unit: Unit) -> Option<Qty> {
         };
         let value: f64 = c[2].parse().ok()?;
         let (factor, is_mass) = match &c[3] {
-            "KG" => (1000.0, true),
+            "KG" | "K" => (1000.0, true),
             "G" => (1.0, true),
             "L" => (1000.0, false),
             "CL" => (10.0, false),
@@ -337,6 +339,23 @@ mod tests {
     #[test]
     fn comma_decimal_is_accepted() {
         assert_eq!(qty_from_label("PDT 2,5KG", Unit::G), Some(Qty::units(2500)));
+    }
+
+    #[test]
+    fn truncated_kilo_is_read_but_needs_a_word_boundary() {
+        // Les libellés Leclerc sont coupés à 30 caractères : « 1.1KG » y finit en « 1.1K ».
+        assert_eq!(
+            qty_from_label("NO GRAIN STER. BOEUF,ULTI,1.1K", Unit::G),
+            Some(Qty::units(1100))
+        );
+        assert_eq!(qty_from_label("RIZ 2K", Unit::G), Some(Qty::units(2000)));
+        assert_eq!(
+            qty_from_label("RIZ 2K500", Unit::G),
+            None,
+            "pas de frontière"
+        );
+        // Les autres unités tronquées restent non lues, donc sans quantité devinée.
+        assert_eq!(qty_from_label("SSD DENT TA 75M", Unit::Ml), None);
     }
 
     #[test]

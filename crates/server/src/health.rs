@@ -22,7 +22,6 @@ const PROBE_READ_LIMIT: u64 = 1024;
 pub struct Health {
     status: &'static str,
     database: &'static str,
-    version: &'static str,
 }
 
 /// `GET /health` : 200 si le service et la base répondent, 503 sinon (sans détail interne).
@@ -44,14 +43,7 @@ pub async fn health(State(db): State<Database>) -> (StatusCode, Json<Health>) {
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "error", "unavailable")
     };
-    (
-        code,
-        Json(Health {
-            status,
-            database,
-            version: crate::version(),
-        }),
-    )
+    (code, Json(Health { status, database }))
 }
 
 /// Interroge `GET /health` sur `addr` : `Ok` seulement pour un statut 200.

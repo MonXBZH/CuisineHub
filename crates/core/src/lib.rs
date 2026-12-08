@@ -6,7 +6,7 @@
 //! - [`Stock`], [`Catalog`] : ce qu'il y a dans la cuisine ;
 //! - [`check`], [`Availability`] : ce qu'on peut cuisiner ;
 //! - [`allocate`], [`shopping`] : planning de la semaine et liste de courses ;
-//! - [`parse_ticket`], [`import_ticket`] : tickets de caisse ;
+//! - [`leclerc`], [`parse_ticket`], [`import_ticket`] : tickets de caisse ;
 //! - [`QuickCards`] : cartes d'ajout rapide ;
 //! - [`check_machine`] : règles de sécurité du robot ;
 //! - [`lidl`] : conversion des recettes officielles Monsieur Cuisine.
@@ -15,6 +15,7 @@ mod cards;
 mod catalog;
 mod feasibility;
 mod ids;
+pub mod leclerc;
 pub mod lidl;
 mod machine;
 mod planning;

@@ -165,6 +165,27 @@ fn match_ingredient_requires_the_head_word() {
     assert_eq!(match_ingredient("saumon fumé", &d.catalog), None);
 }
 
+/// « Pomme » et « Pomme de terre » commencent par le même mot : rapprocher « 2 pommes » du
+/// second retirerait des pommes de terre du stock, en silence et sans que rien ne le signale.
+#[test]
+fn a_shared_head_word_does_not_pick_the_wrong_product() {
+    let d = Demo::load();
+    for name in ["pomme", "pommes", "pommes golden"] {
+        assert_eq!(
+            match_ingredient(name, &d.catalog),
+            Some(ProductId::from("pomme")),
+            "{name}"
+        );
+    }
+    for name in ["pomme de terre", "pommes de terre"] {
+        assert_eq!(
+            match_ingredient(name, &d.catalog),
+            Some(ProductId::from("pdt")),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn rejects_recipe_without_name() {
     let d = Demo::load();

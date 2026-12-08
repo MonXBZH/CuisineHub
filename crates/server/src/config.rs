@@ -5,21 +5,32 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
+use crate::auth::{Credentials, TrustedProxy};
+
 /// Adresse d'écoute (`CUISINEHUB_ADDR`).
 pub const ADDR_VAR: &str = "CUISINEHUB_ADDR";
 /// Chemin du fichier SQLite (`CUISINEHUB_DB`).
 pub const DB_VAR: &str = "CUISINEHUB_DB";
 
+/// Adresse ou plage CIDR du reverse proxy de confiance (`CUISINEHUB_TRUSTED_PROXY`).
+pub const TRUSTED_PROXY_VAR: &str = "CUISINEHUB_TRUSTED_PROXY";
+
 const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
 const DEFAULT_DB: &str = "/data/cuisinehub.db";
 
 /// Réglages du serveur.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Adresse et port d'écoute.
     pub addr: SocketAddr,
     /// Fichier de la base SQLite.
     pub db_path: PathBuf,
+    /// Compte unique (jamais affiché par `Debug`).
+    pub credentials: Credentials,
+    /// Reverse proxy dont on croit les en-têtes `X-Forwarded-*` (absent : local seulement).
+    pub trusted_proxy: Option<TrustedProxy>,
+    /// Avertissements de démarrage à journaliser (ex. mot de passe en clair).
+    pub warnings: Vec<String>,
 }
 
 impl Config {
@@ -36,41 +47,122 @@ impl Config {
     /// # Errors
     /// Si une variable est présente mais invalide.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
-        let addr = match lookup(ADDR_VAR).filter(|v| !v.trim().is_empty()) {
-            Some(raw) => raw.trim().parse().with_context(|| {
-                format!("{ADDR_VAR} invalide : « {raw} » (attendu : 0.0.0.0:8080)")
-            })?,
-            None => DEFAULT_ADDR,
-        };
-        let db_path = lookup(DB_VAR)
-            .filter(|v| !v.trim().is_empty())
-            .map_or_else(|| PathBuf::from(DEFAULT_DB), PathBuf::from);
-        Ok(Self { addr, db_path })
+        let addr = addr_from_lookup(&lookup)?;
+        let db_path = db_path_from_lookup(&lookup);
+        let (credentials, mut warnings) = Credentials::from_lookup(&lookup)?;
+        let trusted_proxy =
+            if let Some(raw) = lookup(TRUSTED_PROXY_VAR).filter(|v| !v.trim().is_empty()) {
+                let proxy = TrustedProxy::parse(&raw)
+                    .with_context(|| format!("{TRUSTED_PROXY_VAR} invalide"))?;
+                if proxy.is_wide() {
+                    warnings.push(format!(
+                    "{TRUSTED_PROXY_VAR} : plage trop large (plus qu'un /24 IPv4 ou un /64 IPv6) ; \
+                         pose l'adresse du proxy ou son réseau Docker"
+                ));
+                }
+                Some(proxy)
+            } else {
+                warnings.push(format!(
+                    "{TRUSTED_PROXY_VAR} absent : connexion possible seulement en local"
+                ));
+                None
+            };
+        Ok(Self {
+            addr,
+            db_path,
+            credentials,
+            trusted_proxy,
+            warnings,
+        })
+    }
+
+    /// Adresse à sonder, lue seule dans l'environnement : la sonde `healthcheck` ne doit pas
+    /// exiger le compte.
+    ///
+    /// # Errors
+    /// Si `CUISINEHUB_ADDR` est présente mais invalide.
+    pub fn probe_addr_from_env() -> Result<SocketAddr> {
+        addr_from_lookup(&|key| std::env::var(key).ok()).map(probe_target)
+    }
+
+    /// Fichier de la base, lu seul dans l'environnement : `reset-password` ne doit pas exiger
+    /// le compte.
+    #[must_use]
+    pub fn db_path_from_env() -> PathBuf {
+        db_path_from_lookup(&|key| std::env::var(key).ok())
     }
 
     /// Adresse à sonder depuis le conteneur : une écoute sur toutes les interfaces se joint
     /// en local.
     #[must_use]
     pub fn probe_addr(&self) -> SocketAddr {
-        let ip = match self.addr.ip() {
-            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            ip => ip,
-        };
-        SocketAddr::new(ip, self.addr.port())
+        probe_target(self.addr)
     }
+}
+
+fn db_path_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    lookup(DB_VAR)
+        .filter(|v| !v.trim().is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_DB), PathBuf::from)
+}
+
+fn addr_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<SocketAddr> {
+    match lookup(ADDR_VAR).filter(|v| !v.trim().is_empty()) {
+        Some(raw) => raw
+            .trim()
+            .parse()
+            .with_context(|| format!("{ADDR_VAR} invalide : « {raw} » (attendu : 0.0.0.0:8080)")),
+        None => Ok(DEFAULT_ADDR),
+    }
+}
+
+fn probe_target(addr: SocketAddr) -> SocketAddr {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, addr.port())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::PasswordSource;
 
     fn config(vars: &[(&str, &str)]) -> Result<Config> {
         Config::from_lookup(|key| {
             vars.iter()
                 .find(|(k, _)| *k == key)
                 .map(|(_, v)| (*v).to_owned())
+                .or_else(|| match key {
+                    "CUISINEHUB_USER" => Some("marie".to_owned()),
+                    "CUISINEHUB_PASSWORD" => Some("secret-de-12-ch".to_owned()),
+                    _ => None,
+                })
         })
+    }
+
+    #[test]
+    fn debug_hides_the_account() {
+        let c = config(&[("CUISINEHUB_USER", "identifiant-unique")]).expect("config");
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("identifiant-unique") && !shown.contains("$argon2id"));
+    }
+
+    #[test]
+    fn config_starts_without_any_account_variable() {
+        let c = Config::from_lookup(|_| None).expect("mode généré");
+        assert_eq!(c.credentials.source(), PasswordSource::Generated);
+    }
+
+    #[test]
+    fn probe_address_needs_no_account() {
+        // L'environnement du test ne définit pas CUISINEHUB_ADDR : défaut conteneur.
+        let addr = addr_from_lookup(&|_| None)
+            .map(probe_target)
+            .expect("adresse");
+        assert_eq!(addr, "127.0.0.1:8080".parse().expect("adresse"));
     }
 
     #[test]
@@ -99,5 +191,34 @@ mod tests {
         assert_eq!(c.probe_addr(), "127.0.0.1:8080".parse().expect("adresse"));
         let v6 = config(&[(ADDR_VAR, "[::]:8080")]).expect("v6");
         assert_eq!(v6.probe_addr(), "[::1]:8080".parse().expect("adresse"));
+    }
+
+    #[test]
+    fn bad_trusted_proxy_refuses_to_start() {
+        let err = config(&[(TRUSTED_PROXY_VAR, "abc")]).expect_err("invalide");
+        assert!(err.to_string().contains(TRUSTED_PROXY_VAR));
+        let c = config(&[]).expect("absente");
+        assert!(c.trusted_proxy.is_none());
+        assert!(c.warnings.iter().any(|w| w.contains(TRUSTED_PROXY_VAR)));
+        let ok = config(&[(TRUSTED_PROXY_VAR, " 10.0.0.0/24 ")]).expect("valide");
+        assert!(ok.trusted_proxy.is_some());
+    }
+
+    #[test]
+    fn wide_trusted_proxy_range_warns() {
+        let warns = |raw: &str| {
+            config(&[(TRUSTED_PROXY_VAR, raw)])
+                .expect("valide")
+                .warnings
+                .iter()
+                .any(|w| w.contains("plage trop large"))
+        };
+        assert!(warns("10.0.0.0/16"));
+        assert!(warns("10.0.0.0/23"));
+        assert!(warns("2001:db8::/48"));
+        assert!(!warns("10.0.0.0/24"));
+        assert!(!warns("10.0.0.5"));
+        assert!(!warns("2001:db8:0:1::/64"));
+        assert!(!warns("2001:db8::1"));
     }
 }

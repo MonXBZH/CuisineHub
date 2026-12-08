@@ -6,8 +6,35 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context, Result, anyhow};
 use rusqlite::Connection;
 
+use crate::schema;
+
 /// Attente maximale quand la base est verrouillée par une autre écriture.
 const BUSY_TIMEOUT_MS: u32 = 5_000;
+
+/// Base, `-wal` et `-shm` (s'ils existent) en 0600 : seul le propriétaire les lit.
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        // `set_permissions` suivrait le lien et changerait les droits d'un autre fichier.
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
+            anyhow::bail!(
+                "{} est un lien symbolique : refusé",
+                Path::new(&file).display()
+            );
+        }
+        match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
+            Err(err) if suffix.is_empty() || err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(err)
+                    .with_context(|| format!("droits de {}", Path::new(&file).display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
 
 /// Connexion partagée à la base. Une seule connexion suffit pour le foyer ; les appels
 /// bloquants passent par `spawn_blocking` côté HTTP.
@@ -22,8 +49,16 @@ impl Database {
     /// # Errors
     /// Si le fichier ne peut être ouvert ou configuré.
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path)
+        // SQLite suivrait le lien (et créerait sa cible) : refus avant toute ouverture.
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            anyhow::bail!("{} est un lien symbolique : refusé", path.display());
+        }
+        let mut conn = Connection::open(path)
             .with_context(|| format!("ouverture de la base {}", path.display()))?;
+        // Avant le mode WAL : les nouveaux -wal et -shm reprennent les droits de la base ; ceux d'un
+        // arrêt brutal précédent sont corrigés ici.
+        #[cfg(unix)]
+        restrict_permissions(path)?;
         conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -31,6 +66,7 @@ impl Database {
              PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};"
         ))
         .context("configuration de la base")?;
+        schema::migrate(&mut conn).context("migration de la base")?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -57,9 +93,98 @@ impl Database {
             .context("lecture du mode de journalisation")
     }
 
+    /// Exécute `f` avec la connexion verrouillée.
+    ///
+    /// # Errors
+    /// Si le verrou est empoisonné ou si `f` échoue.
+    pub fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        f(&mut *self.lock()?)
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| anyhow!("connexion à la base inutilisable (verrou empoisonné)"))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use rusqlite::Connection;
+
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path)
+            .expect("fichier")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[test]
+    fn symlinked_database_refuses_before_opening() {
+        let dir = tempfile::tempdir().expect("dossier");
+        let path = dir.path().join("cuisinehub.db");
+        let target = dir.path().join("cible.db");
+        std::os::unix::fs::symlink(&target, &path).expect("lien");
+        let err = Database::open(&path).err().expect("refus");
+        assert!(format!("{err:#}").contains("lien symbolique"), "{err:#}");
+        assert!(!target.exists(), "SQLite n'a pas créé la cible du lien");
+    }
+
+    #[test]
+    fn symlinked_side_file_refuses_to_open() {
+        let dir = tempfile::tempdir().expect("dossier");
+        let path = dir.path().join("cuisinehub.db");
+        let target = dir.path().join("ailleurs");
+        std::fs::write(&target, b"").expect("cible");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        std::os::unix::fs::symlink(&target, dir.path().join("cuisinehub.db-wal")).expect("lien");
+        let err = Database::open(&path).err().expect("refus");
+        assert!(format!("{err:#}").contains("lien symbolique"), "{err:#}");
+        assert_eq!(mode(&target), 0o644, "la cible du lien n'est pas modifiée");
+    }
+
+    #[test]
+    fn database_and_side_files_are_private_to_the_owner() {
+        let dir = tempfile::tempdir().expect("dossier");
+        let path = dir.path().join("cuisinehub.db");
+        // Restes d'un arrêt brutal : copie, base encore ouverte, d'une base avec un -wal non vide, en 0644.
+        let source_dir = tempfile::tempdir().expect("dossier");
+        let source = source_dir.path().join("cuisinehub.db");
+        let crashed = Connection::open(&source).expect("source");
+        crashed
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE t (x); INSERT INTO t VALUES (1);",
+            )
+            .expect("écriture");
+        for suffix in ["", "-wal", "-shm"] {
+            let side = dir.path().join(format!("cuisinehub.db{suffix}"));
+            std::fs::copy(
+                source_dir.path().join(format!("cuisinehub.db{suffix}")),
+                &side,
+            )
+            .expect("copie");
+            std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        }
+        drop(crashed);
+        // La base reste ouverte : SQLite ne supprime pas -wal et -shm.
+        let db = Database::open(&path).expect("base");
+        db.with_conn(|c| {
+            Ok(c.execute("INSERT INTO auth_meta (key, value) VALUES ('k', x'01')", [])?)
+        })
+        .expect("écriture");
+        for suffix in ["", "-wal", "-shm"] {
+            let side = dir.path().join(format!("cuisinehub.db{suffix}"));
+            assert!(
+                side.exists(),
+                "{suffix} doit exister pour que le test vérifie quelque chose"
+            );
+            assert_eq!(mode(&side), 0o600, "{suffix}");
+        }
     }
 }

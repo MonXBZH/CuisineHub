@@ -6,13 +6,19 @@ services:
   cuisinehub:
     image: ${CUISINEHUB_IMAGE:-ghcr.io/monxbzh/cuisinehub}:${CUISINEHUB_TAG:-latest}
     ports:
-      # Le téléphone y accède sur le réseau de la maison : 0.0.0.0 par défaut. Derrière un reverse proxy, mettre
-      # l'adresse interne du serveur (ou 127.0.0.1). Port hôte : CUISINEHUB_PORT (8080 par défaut ; le conteneur garde 8080).
-      - "${CUISINEHUB_BIND:-0.0.0.0}:${CUISINEHUB_PORT:-8080}:8080"
+      # CUISINEHUB_BIND : l'adresse interne que le reverse proxy (NPM Plus) joint, défaut 127.0.0.1 (fermé), jamais 0.0.0.0 sur une machine exposée.
+      # Un port publié par Docker contourne le pare-feu de l'hôte (ufw, firewalld) : toute machine qui joint cette
+      # adresse et ce port atteint le serveur sans passer par le proxy.
+      - "${CUISINEHUB_BIND:-127.0.0.1}:${CUISINEHUB_PORT:-8080}:8080"
     environment:
       # Fuseau du foyer : les dates de péremption et le planning suivent le jour local.
       TZ: ${TZ:-Europe/Paris}
       RUST_LOG: ${RUST_LOG:-info}
+      # Compte et reverse proxy : voir docs/DEPLOIEMENT.md. Aucune valeur par défaut pour les secrets.
+      CUISINEHUB_USER: ${CUISINEHUB_USER:-}
+      CUISINEHUB_PASSWORD_HASH: ${CUISINEHUB_PASSWORD_HASH:-}
+      CUISINEHUB_PASSWORD: ${CUISINEHUB_PASSWORD:-}
+      CUISINEHUB_TRUSTED_PROXY: ${CUISINEHUB_TRUSTED_PROXY:-}
     volumes:
       - cuisinehub-data:/data
     restart: unless-stopped

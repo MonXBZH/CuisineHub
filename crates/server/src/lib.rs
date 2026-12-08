@@ -1,15 +1,21 @@
 //! Serveur du hub `CuisineHub` : API HTTP (axum) et base SQLite.
 //!
-//! Squelette de déploiement : configuration, base, santé. Les routes métier (stock, recettes,
-//! planning, courses) arrivent en phase 2, sur la logique de `cuisine-core`.
+//! Configuration, base, santé et connexion par compte unique (`auth`). Les routes métier (stock,
+//! recettes, planning, courses) arrivent en phase 2, sur la logique de `cuisine-core`.
 
+pub mod auth;
 mod config;
 mod db;
 mod health;
+mod schema;
+
+use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::FromRef;
 use axum::routing::get;
 
+pub use auth::AuthState;
 pub use config::{ADDR_VAR, Config, DB_VAR};
 pub use db::Database;
 pub use health::probe;
@@ -26,9 +32,32 @@ pub fn version() -> &'static str {
         .unwrap_or(DEV)
 }
 
-/// Application HTTP complète.
-pub fn app(db: Database) -> Router {
+/// État partagé par les routes.
+#[derive(Clone)]
+pub struct AppState {
+    pub(crate) db: Database,
+    pub(crate) auth: Arc<AuthState>,
+}
+
+impl FromRef<AppState> for Database {
+    fn from_ref(state: &AppState) -> Self {
+        state.db.clone()
+    }
+}
+
+/// Application HTTP complète : `/health` libre, tout le reste derrière la connexion.
+pub fn app(db: Database, config: &Config) -> Router {
+    // Liste illisible : on repart vide, ce qui reste le choix prudent (moins d'exemptions).
+    let known = auth::load_known_clients(&db, auth::unix_now()).unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "clients connus illisibles : liste vide");
+        Vec::new()
+    });
+    let state = AppState {
+        db,
+        auth: Arc::new(AuthState::new(config, known)),
+    };
     Router::new()
         .route("/health", get(health::health))
-        .with_state(db)
+        .merge(auth::routes(&state))
+        .with_state(state)
 }
