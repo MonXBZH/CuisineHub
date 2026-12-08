@@ -1,7 +1,13 @@
 //! Squelette de l'écran : trois onglets choisis par le fragment d'URL (`#stock`, `#courses`,
 //! `#recettes`), déconnexion par le formulaire `POST /logout` du serveur.
 
+use std::rc::Rc;
+
 use leptos::prelude::*;
+
+use crate::api::{Feedback, UNAVAILABLE};
+use crate::events;
+use crate::stock::{self, StockTab};
 
 /// Onglet affiché.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +54,10 @@ fn current_tab() -> Tab {
 #[component]
 pub fn App() -> impl IntoView {
     let (tab, set_tab) = signal(current_tab());
+    let feedback = Feedback::default();
+    let stock = stock::Data::new(feedback);
+    stock.reload(None);
+    events::listen(Rc::new(move |changed| stock.reload(changed)));
     // L'écran vit autant que la page : l'écouteur n'est jamais retiré.
     let _listener =
         window_event_listener(leptos::ev::hashchange, move |_| set_tab.set(current_tab()));
@@ -68,7 +78,16 @@ pub fn App() -> impl IntoView {
         </header>
         <nav aria-label="Onglets">{links.into_iter().collect_view()}</nav>
         <main>
-            <h2>{move || tab.get().label()}</h2>
+            {move || {
+                feedback
+                    .banner
+                    .get()
+                    .then(|| view! { <p class="banner" role="alert">{UNAVAILABLE}</p> })
+            }}
+            {move || match tab.get() {
+                Tab::Stock => view! { <StockTab data=stock /> }.into_any(),
+                other => view! { <h2>{other.label()}</h2> }.into_any(),
+            }}
         </main>
     }
 }

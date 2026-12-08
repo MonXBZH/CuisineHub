@@ -10,4 +10,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["alloc"] }
+cuisine-api = { path = "../api" }
+cuisine-core = { path = "../core" }
+gloo-net = { version = "0.6.0", default-features = false, features = ["http", "json"] }
 leptos = { version = "0.8.23", features = ["csr"] }
+serde = "1.0.229"
+# Épinglé comme `wasm_bindgen` dans Trunk.toml : la colle JS doit venir du même outil.
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "0.3.107", features = ["EventSource", "MessageEvent"] }

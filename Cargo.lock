@@ -430,7 +430,14 @@ dependencies = [
 name = "cuisine-web"
 version = "0.2.0"
 dependencies = [
+ "chrono",
+ "cuisine-api",
+ "cuisine-core",
+ "gloo-net",
  "leptos",
+ "serde",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
