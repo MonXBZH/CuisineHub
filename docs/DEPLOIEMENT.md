@@ -80,14 +80,21 @@ Un seul compte pour le foyer, posé par variables d'environnement.
 
 0. **Le plus simple : laisser CuisineHub générer le mot de passe.** Ne pose ni `CUISINEHUB_PASSWORD_HASH` ni
    `CUISINEHUB_PASSWORD` (l'identifiant vaut `cuisine` sauf `CUISINEHUB_USER`) et lance le conteneur. Au premier
-   démarrage, le journal (`docker logs cuisinehub`, ou Portainer) affiche **une seule fois** une ligne
+   démarrage, le journal (`docker compose logs cuisinehub` ; sous Portainer, le conteneur `<stack>-cuisinehub-1`, ou son onglet Logs) affiche **une seule fois** une ligne
    « aucun mot de passe fourni : identifiant « cuisine », mot de passe généré « … » » : note-le. Seule son empreinte
    est gardée dans la base ; les démarrages suivants le réutilisent et ne l'affichent plus, sans déconnecter personne.
    **Attention** : cette ligne reste lisible dans le journal par qui a accès à Docker ou à Portainer, jusqu'à la
    rotation du journal. Ensuite, pose ta propre empreinte (points 1 et 2) ou accepte ce risque.
    **Mot de passe oublié** : `docker compose run --rm cuisinehub reset-password` (efface le mot de passe généré, sur le
-   même volume `/data`), puis redémarre : un nouveau mot de passe est généré et affiché, et tous les appareils sont
-   déconnectés.
+   même volume `/data`). Sous Portainer, la console d'un conteneur arrêté n'existe pas (image sans shell) : arrête la
+   stack, puis, sur la machine Docker,
+   `docker run --rm -v <stack>_cuisinehub-data:/data ghcr.io/monxbzh/cuisinehub reset-password`. Redémarre ensuite : un
+   nouveau mot de passe est généré et affiché, et tous les appareils sont déconnectés. La commande refuse une base
+   absente (« base introuvable ») et reste sans effet tant que `CUISINEHUB_PASSWORD_HASH` ou `CUISINEHUB_PASSWORD` est posé.
+   **Poser ou retirer une variable change le mot de passe** : dès que `CUISINEHUB_PASSWORD_HASH` ou
+   `CUISINEHUB_PASSWORD` est posé, l'ancien mot de passe généré est effacé, et si la variable disparaît plus tard
+   (stack recréée, faute de frappe), un NOUVEAU mot de passe est généré et affiché, jamais l'ancien. Si la ligne
+   « aucun mot de passe fourni » apparaît alors que tu as posé une empreinte, vérifie le nom de la variable.
 1. **Ou générer l'empreinte** (le mot de passe est demandé deux fois et n'est jamais écrit sur disque) :
    ```sh
    docker run --rm -it ghcr.io/monxbzh/cuisinehub hash-password
@@ -123,7 +130,7 @@ Un seul compte pour le foyer, posé par variables d'environnement.
 
 ### Appareil perdu ou volé
 
-Changer le mot de passe : générer une nouvelle empreinte (point 1), la poser dans `CUISINEHUB_PASSWORD_HASH` et
+En mode généré : `reset-password` (voir le point 0), puis redémarrer. Sinon, changer le mot de passe : générer une nouvelle empreinte (point 1), la poser dans `CUISINEHUB_PASSWORD_HASH` et
 redéployer. Toutes les sessions sont effacées au démarrage : l'appareil perdu, comme tous les autres, est déconnecté.
 
 ## 4. NPM Plus (reverse proxy HTTPS)

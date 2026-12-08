@@ -40,16 +40,21 @@ async fn main() -> Result<()> {
     // Avant `prepare_sessions` : l'empreinte des identifiants doit déjà contenir celle du mot de passe généré.
     let user = config.credentials.user().to_owned();
     if let Some(password) = config.credentials.resolve_generated(&db)? {
-        tracing::warn!(
+        let line = Zeroizing::new(format!(
             "aucun mot de passe fourni : identifiant « {user} », mot de passe généré « {} » \
              (affiché une seule fois ; pose CUISINEHUB_PASSWORD_HASH ou lance reset-password pour en changer)",
-            &*password
-        );
+            *password
+        ));
+        tracing::warn!("{}", *line);
+        // RUST_LOG=error filtrerait la ligne : l'empreinte est déjà stockée, le mot de passe ne doit pas se perdre.
+        if !tracing::enabled!(tracing::Level::WARN) {
+            eprintln!("{}", *line);
+        }
     } else if config.credentials.source() == PasswordSource::Generated {
         tracing::info!("mot de passe généré au premier lancement en usage");
     }
     // Avant d'écouter : un changement de compte déconnecte tout le monde, les expirées partent.
-    let (reset, purged) = prepare_sessions(&db, config.credentials.fingerprint(), unix_now())?;
+    let (reset, purged) = prepare_sessions(&db, config.credentials.fingerprint()?, unix_now())?;
     if reset {
         tracing::info!("compte modifié : toutes les sessions ont été effacées");
     }
@@ -79,13 +84,19 @@ async fn main() -> Result<()> {
 
 /// Efface le mot de passe généré : le prochain lancement en produit un nouveau.
 fn reset_generated_password() -> Result<()> {
-    let db = Database::open(&Config::db_path_from_env())?;
+    let path = Config::db_path_from_env();
+    // `Database::open` créerait une base vide : un mauvais chemin doit échouer, pas réussir en silence.
+    if !path.exists() {
+        bail!("base introuvable : {}", path.display());
+    }
+    let db = Database::open(&path)?;
+    let note = "sans effet tant que CUISINEHUB_PASSWORD_HASH ou CUISINEHUB_PASSWORD est posé ; redémarre CuisineHub ensuite";
     if clear_generated_password(&db)? {
         println!(
-            "mot de passe généré effacé : redémarre CuisineHub pour en obtenir un nouveau (tous les appareils seront déconnectés)"
+            "mot de passe généré effacé : redémarre CuisineHub pour en obtenir un nouveau (tous les appareils seront déconnectés). Note : {note}"
         );
     } else {
-        println!("aucun mot de passe généré à effacer");
+        println!("aucun mot de passe généré à effacer. Note : {note}");
     }
     Ok(())
 }

@@ -35,3 +35,35 @@ fn erases_the_generated_password_and_is_idempotent() {
     assert!(second.status.success());
     assert!(String::from_utf8_lossy(&second.stdout).contains("aucun mot de passe généré"));
 }
+
+#[test]
+fn refuses_a_missing_database_without_creating_one() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let path = dir.path().join("absente.db");
+
+    let out = reset(&path);
+
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("base introuvable") && stderr.contains("absente.db"),
+        "{stderr}"
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn says_it_has_no_effect_while_a_password_variable_is_set() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let path = dir.path().join("cuisinehub.db");
+    drop(Database::open(&path).expect("base"));
+
+    let out = reset(&path);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("CUISINEHUB_PASSWORD_HASH")
+            && stdout.contains("CUISINEHUB_PASSWORD est posé"),
+        "{stdout}"
+    );
+}

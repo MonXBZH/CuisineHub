@@ -117,6 +117,12 @@ pub fn clear_generated_password(db: &Database) -> Result<bool> {
     })
 }
 
+/// L'empreinte en base ne vient pas de l'environnement : la réparation est `reset-password`.
+fn validate_stored(phc: &str) -> Result<()> {
+    validate_phc(phc)
+        .map_err(|_| anyhow!("empreinte générée en base illisible : lance reset-password"))
+}
+
 fn generate_password() -> Result<Zeroizing<String>> {
     // Rejet au-delà du plus grand multiple de la taille de l'alphabet : pas de biais.
     let limit = 256 - 256 % GENERATED_ALPHABET.len();
@@ -150,8 +156,22 @@ fn store_generated(db: &Database, phc: &str) -> Result<String> {
                 |r| r.get(0),
             )
             .context("relecture du mot de passe généré")?;
-        String::from_utf8(raw).context("empreinte générée illisible")
+        String::from_utf8(raw)
+            .map_err(|_| anyhow!("empreinte générée en base illisible : lance reset-password"))
     })
+}
+
+/// Stocke `phc` ; renvoie l'empreinte retenue et, si c'est la nôtre, le mot de passe à afficher.
+fn store_and_decide(
+    db: &Database,
+    password: Zeroizing<String>,
+    phc: &str,
+) -> Result<(String, Option<Zeroizing<String>>)> {
+    let kept = store_generated(db, phc)?;
+    validate_stored(&kept)?;
+    // Un autre démarrage simultané a écrit le sien d'abord : on l'adopte, et le nôtre ne vaut rien.
+    let shown = (kept == phc).then_some(password);
+    Ok((kept, shown))
 }
 
 impl Credentials {
@@ -192,12 +212,17 @@ impl Credentials {
     }
 
     /// Mode généré : lit l'empreinte stockée, ou génère un mot de passe au premier lancement,
-    /// en stocke l'empreinte et le renvoie (à afficher une seule fois). Sans effet ailleurs.
+    /// en stocke l'empreinte et le renvoie (à afficher une seule fois). Ailleurs, efface l'empreinte générée
+    /// éventuelle (le mot de passe vient des variables).
     ///
     /// # Errors
     /// Si la base, le hasard système ou le calcul échoue, ou si l'empreinte stockée est illisible.
     pub fn resolve_generated(&mut self, db: &Database) -> Result<Option<Zeroizing<String>>> {
         if self.source != PasswordSource::Generated {
+            // Une empreinte générée dont le mot de passe a pu fuiter ne doit pas revenir si la variable disparaît.
+            if clear_generated_password(db)? {
+                tracing::info!("ancien mot de passe généré effacé : un mot de passe est fourni");
+            }
             return Ok(None);
         }
         let stored = db.with_conn(|conn| {
@@ -210,16 +235,16 @@ impl Credentials {
             .context("lecture du mot de passe généré")
         })?;
         if let Some(raw) = stored {
-            let phc = String::from_utf8(raw).context("empreinte générée illisible")?;
-            validate_phc(&phc)?;
+            let phc = String::from_utf8(raw).map_err(|_| {
+                anyhow!("empreinte générée en base illisible : lance reset-password")
+            })?;
+            validate_stored(&phc)?;
             self.phc = Secret::new(phc);
             return Ok(None);
         }
         let password = generate_password()?;
         let phc = hash_password(&password)?;
-        let kept = store_generated(db, &phc)?;
-        // Un autre démarrage simultané a écrit le sien d'abord : on l'adopte, et le nôtre ne vaut rien.
-        let shown = (kept == phc).then_some(password);
+        let (kept, shown) = store_and_decide(db, password, &phc)?;
         self.phc = Secret::new(kept);
         Ok(shown)
     }
@@ -239,14 +264,20 @@ impl Credentials {
     }
 
     /// SHA-256 de l'identifiant, d'un octet nul et de l'empreinte : change avec le compte.
-    #[must_use]
-    pub fn fingerprint(&self) -> [u8; 32] {
-        Sha256::new()
+    ///
+    /// # Errors
+    /// Si le mode généré n'est pas encore résolu (`resolve_generated`) : hacher une empreinte vide
+    /// effacerait les sessions à chaque démarrage sans que rien ne le signale.
+    pub fn fingerprint(&self) -> Result<[u8; 32]> {
+        if self.phc.expose().is_empty() {
+            bail!("empreinte non résolue : appeler resolve_generated avant fingerprint");
+        }
+        Ok(Sha256::new()
             .chain_update(self.user.expose().as_bytes())
             .chain_update([0])
             .chain_update(self.phc.expose().as_bytes())
             .finalize()
-            .into()
+            .into())
     }
 
     /// Identifiant du compte (pas un secret : il figure dans le message de génération).
@@ -299,6 +330,7 @@ mod tests {
 
     #[test]
     fn user_defaults_to_cuisine_when_absent_or_blank() {
+        assert_eq!(DEFAULT_USER, "cuisine");
         let hash = hash_of("secret");
         for vars in [
             vec![(HASH_VAR, hash.as_str())],
@@ -306,7 +338,6 @@ mod tests {
         ] {
             let (c, _) = creds(&vars).expect("démarre");
             assert!(c.verify(DEFAULT_USER, "secret"));
-            assert_eq!(DEFAULT_USER, "cuisine");
         }
         let (c, _) = creds(&[(USER_VAR, " marie "), (HASH_VAR, &hash)]).expect("démarre");
         assert!(c.verify("marie", "secret") && !c.verify("cuisine", "secret"));
@@ -338,6 +369,68 @@ mod tests {
     }
 
     #[test]
+    fn lost_race_adopts_the_stored_hash_and_shows_nothing() {
+        let (_dir, db) = temp_db();
+        let concurrent = hash_of("mot-de-passe-du-concurrent");
+        store_generated(&db, &concurrent).expect("concurrent");
+        let ours = Zeroizing::new("notre-mot-de-passe-12".to_owned());
+        let (kept, shown) =
+            store_and_decide(&db, ours, &hash_of("notre-mot-de-passe-12")).expect("décidé");
+        assert_eq!(kept, concurrent);
+        assert!(shown.is_none());
+    }
+
+    #[test]
+    fn won_race_shows_the_password() {
+        let (_dir, db) = temp_db();
+        let phc = hash_of("notre-mot-de-passe-12");
+        let ours = Zeroizing::new("notre-mot-de-passe-12".to_owned());
+        let (kept, shown) = store_and_decide(&db, ours, &phc).expect("décidé");
+        assert_eq!(kept, phc);
+        assert_eq!(
+            shown.as_deref().map(String::as_str),
+            Some("notre-mot-de-passe-12")
+        );
+    }
+
+    #[test]
+    fn corrupt_stored_hash_points_to_reset_password() {
+        let (_dir, db) = temp_db();
+        store_generated(&db, "pas-une-empreinte").expect("écrit");
+        let err = generated(&[])
+            .resolve_generated(&db)
+            .expect_err("illisible");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("reset-password") && !msg.contains(HASH_VAR),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn providing_a_password_forgets_the_generated_one() {
+        let (_dir, db) = temp_db();
+        let mut first = generated(&[]);
+        let old = first.resolve_generated(&db).expect("1").expect("généré");
+        let hash = hash_of("secret");
+        for vars in [
+            vec![(HASH_VAR, hash.as_str())],
+            vec![(PASSWORD_VAR, "secret-de-12-ch")],
+        ] {
+            // Chaque tour repart d'une empreinte générée en base.
+            store_generated(&db, &hash_of(&old)).expect("remis");
+            let (mut c, _) = creds(&vars).expect("démarre");
+            assert!(c.resolve_generated(&db).expect("résolu").is_none());
+            assert!(!clear_generated_password(&db).expect("déjà effacée"));
+        }
+        // Perdre la variable génère un NOUVEAU mot de passe, jamais l'ancien.
+        let mut back = generated(&[]);
+        let new = back.resolve_generated(&db).expect("3").expect("nouveau");
+        assert_ne!(*old, *new);
+        assert!(!back.verify("cuisine", &old));
+    }
+
+    #[test]
     fn second_launch_reuses_the_hash_and_shows_nothing() {
         let (_dir, db) = temp_db();
         let mut first = generated(&[]);
@@ -345,7 +438,10 @@ mod tests {
         let mut second = generated(&[]);
         assert!(second.resolve_generated(&db).expect("2").is_none());
         assert!(second.verify("cuisine", &password));
-        assert_eq!(first.fingerprint(), second.fingerprint());
+        assert_eq!(
+            first.fingerprint().expect("1"),
+            second.fingerprint().expect("2")
+        );
     }
 
     #[test]
@@ -372,13 +468,19 @@ mod tests {
         let mut again = generated(&[]);
         let new = again.resolve_generated(&db).expect("2").expect("nouveau");
         assert_ne!(*old, *new);
-        assert_ne!(first.fingerprint(), again.fingerprint());
+        assert_ne!(
+            first.fingerprint().expect("1"),
+            again.fingerprint().expect("2")
+        );
     }
 
     #[test]
-    fn missing_password_without_a_database_cannot_log_anyone_in() {
+    fn unresolved_generated_credentials_refuse_everyone_and_every_fingerprint() {
         let c = generated(&[(USER_VAR, "marie")]);
         assert!(!c.verify("marie", ""));
+        assert!(!c.verify("marie", "secret"));
+        let err = c.fingerprint().expect_err("non résolu");
+        assert!(err.to_string().contains("resolve_generated"), "{err}");
     }
 
     #[test]
@@ -513,6 +615,7 @@ mod tests {
                 .expect("ok")
                 .0
                 .fingerprint()
+                .expect("résolu")
         };
         assert_eq!(fp(&h1), fp(&h1));
         assert_ne!(fp(&h1), fp(&h2));
