@@ -1,0 +1,13 @@
+[package]
+name = "cuisine-web"
+version.workspace = true
+description = "Écran de CuisineHub (Leptos côté navigateur, WebAssembly), construit par trunk."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+leptos = { version = "0.8.23", features = ["csr"] }

@@ -9,6 +9,7 @@ mod db;
 mod health;
 mod schema;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
@@ -37,6 +38,8 @@ pub fn version() -> &'static str {
 pub struct AppState {
     pub(crate) db: Database,
     pub(crate) auth: Arc<AuthState>,
+    /// Fichiers de l'écran construits par `trunk` (voir `Config::web_dir`).
+    pub(crate) web_dir: Option<Arc<Path>>,
 }
 
 impl FromRef<AppState> for Database {
@@ -55,6 +58,7 @@ pub fn app(db: Database, config: &Config) -> Router {
     let state = AppState {
         db,
         auth: Arc::new(AuthState::new(config, known)),
+        web_dir: config.web_dir.as_deref().map(Arc::from),
     };
     Router::new()
         .route("/health", get(health::health))

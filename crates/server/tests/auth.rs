@@ -537,7 +537,7 @@ async fn security_headers_present() {
         assert_eq!(header_of(h, "cache-control"), "no-store");
         assert_eq!(
             header_of(h, "content-security-policy"),
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         );
         assert_eq!(header_of(h, "referrer-policy"), "same-origin");
         assert_eq!(header_of(h, "x-content-type-options"), "nosniff");

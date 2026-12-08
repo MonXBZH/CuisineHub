@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/server"]
+members = ["crates/core", "crates/api", "crates/server", "crates/web"]
 
 [workspace.package]
 # Version de l'application : unique source de vérité, le tag de release doit être « v<version> ».

@@ -8,11 +8,12 @@ use axum::Form;
 use axum::Router;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::middleware::{from_fn_with_state, map_response};
+use axum::middleware::{Next, from_fn, from_fn_with_state, map_response};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
+use tower_http::services::ServeDir;
 use zeroize::Zeroizing;
 
 use super::guard::{COOKIE_NAME, blocking_outcome, require_session, session_token, unix_now};
@@ -26,7 +27,9 @@ use crate::{AppState, Config};
 const LOGIN_BODY_LIMIT: usize = 4096;
 const COOKIE_MAX_AGE_SECS: i64 = 7_776_000;
 const COOKIE_ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
-const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+/// Fichiers à empreinte de `trunk` : leur nom change avec leur contenu.
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const BAD_LOGIN: &str = "Identifiant ou mot de passe incorrect";
 
 /// État d'authentification partagé par les requêtes.
@@ -55,9 +58,15 @@ impl AuthState {
 pub fn routes(state: &AppState) -> Router<AppState> {
     let protected = Router::new()
         .route("/", get(home))
-        .route("/logout", post(logout))
-        .fallback(|| async { StatusCode::NOT_FOUND })
-        .layer(from_fn_with_state(state.clone(), require_session));
+        .route("/logout", post(logout));
+    let protected = match &state.web_dir {
+        Some(dir) => {
+            protected.fallback_service(ServeDir::new(dir).append_index_html_on_directories(false))
+        }
+        None => protected.fallback(|| async { StatusCode::NOT_FOUND }),
+    }
+    .layer(from_fn(long_cache_for_hashed))
+    .layer(from_fn_with_state(state.clone(), require_session));
     Router::new()
         .route(
             "/login",
@@ -71,7 +80,9 @@ pub fn routes(state: &AppState) -> Router<AppState> {
 
 async fn security_headers(mut response: Response) -> Response {
     let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Seuls les fichiers à empreinte posent leur propre cache (voir `long_cache_for_hashed`).
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CSP),
@@ -87,8 +98,37 @@ async fn security_headers(mut response: Response) -> Response {
     response
 }
 
-async fn home() -> Html<String> {
+/// L'écran (`index.html` de `trunk`) s'il est installé, sinon la page « Connecté ».
+async fn home(State(state): State<AppState>) -> Html<String> {
+    if let Some(dir) = &state.web_dir {
+        match tokio::fs::read_to_string(dir.join("index.html")).await {
+            Ok(index) => return Html(index),
+            Err(err) => tracing::warn!(error = %err, "index.html de l'écran illisible"),
+        }
+    }
     home_page()
+}
+
+/// Nom produit par `trunk` avec empreinte : `nom-<hex>.ext` ou `nom-<hex>_bg.wasm`.
+fn is_hashed(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or_default();
+    let stem = file.split('.').next().unwrap_or_default();
+    let stem = stem.strip_suffix("_bg").unwrap_or(stem);
+    stem.rsplit_once('-').is_some_and(|(name, hash)| {
+        !name.is_empty() && hash.len() >= 6 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// Cache long pour les fichiers à empreinte servis avec succès ; le reste garde `no-store`.
+async fn long_cache_for_hashed(req: Request, next: Next) -> Response {
+    let hashed = is_hashed(req.uri().path());
+    let mut response = next.run(req).await;
+    if hashed && response.status() == StatusCode::OK {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE));
+    }
+    response
 }
 
 #[derive(Deserialize)]
@@ -262,6 +302,29 @@ mod tests {
         })
         .expect("configuration");
         Arc::new(AuthState::new(&config, Vec::new()))
+    }
+
+    #[test]
+    fn hashed_names_are_trunk_outputs_only() {
+        for hashed in [
+            "/app-abc123.wasm",
+            "/cuisine-web-9f86d081884c7d65.js",
+            "/cuisine-web-9f86d081884c7d65_bg.wasm",
+            "/style-0123456789abcdef.css",
+        ] {
+            assert!(is_hashed(hashed), "{hashed}");
+        }
+        for plain in [
+            "/",
+            "/index.html",
+            "/start.js",
+            "/cuisine-web.js",
+            "/-abcdef.js",
+            "/app-abc12.wasm",
+            "/app-abcxyz.wasm",
+        ] {
+            assert!(!is_hashed(plain), "{plain}");
+        }
     }
 
     #[tokio::test]

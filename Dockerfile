@@ -12,6 +12,23 @@ ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0 AS xx
 
+# ---------- Écran (WebAssembly) ----------
+# Le wasm ne dépend pas de l'architecture cible : construit une fois sur la machine de build.
+FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS web
+ARG TRUNK_VERSION=0.22.2
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    rustup target add wasm32-unknown-unknown \
+    && cargo install trunk --locked --version "$TRUNK_VERSION" --no-default-features --features rustls
+WORKDIR /src
+COPY . .
+# trunk télécharge wasm-bindgen (version de Cargo.lock) et wasm-opt.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,id=cuisinehub-target-wasm \
+    cd crates/web \
+    && trunk build --release --locked \
+    && rm -f dist/.trunk-lock \
+    && cp -r dist /web
+
 # ---------- Compilation ----------
 FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS build
 COPY --from=xx / /
@@ -47,6 +64,7 @@ LABEL org.opencontainers.image.title="CuisineHub" \
       org.opencontainers.image.source="https://github.com/MonXBZH/CuisineHub"
 
 COPY --from=build /cuisinehub-server /app/cuisinehub-server
+COPY --from=web /web /app/web
 COPY --from=build --chown=65532:65532 /data /data
 
 ENV CUISINEHUB_ADDR=0.0.0.0:8080 \

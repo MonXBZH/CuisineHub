@@ -15,8 +15,12 @@ pub const DB_VAR: &str = "CUISINEHUB_DB";
 /// Adresse ou plage CIDR du reverse proxy de confiance (`CUISINEHUB_TRUSTED_PROXY`).
 pub const TRUSTED_PROXY_VAR: &str = "CUISINEHUB_TRUSTED_PROXY";
 
+/// Dossier des fichiers de l'écran construits par `trunk` (`CUISINEHUB_WEB_DIR`).
+pub const WEB_DIR_VAR: &str = "CUISINEHUB_WEB_DIR";
+
 const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
 const DEFAULT_DB: &str = "/data/cuisinehub.db";
+const DEFAULT_WEB_DIR: &str = "/app/web";
 
 /// Réglages du serveur.
 #[derive(Debug, Clone)]
@@ -29,6 +33,8 @@ pub struct Config {
     pub credentials: Credentials,
     /// Reverse proxy dont on croit les en-têtes `X-Forwarded-*` (absent : local seulement).
     pub trusted_proxy: Option<TrustedProxy>,
+    /// Fichiers de l'écran (absent : page « Connecté » minimale).
+    pub web_dir: Option<PathBuf>,
     /// Avertissements de démarrage à journaliser (ex. mot de passe en clair).
     pub warnings: Vec<String>,
 }
@@ -72,6 +78,7 @@ impl Config {
             db_path,
             credentials,
             trusted_proxy,
+            web_dir: web_dir_from_lookup(&lookup, std::path::Path::is_dir),
             warnings,
         })
     }
@@ -104,6 +111,17 @@ fn db_path_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> PathBuf {
     lookup(DB_VAR)
         .filter(|v| !v.trim().is_empty())
         .map_or_else(|| PathBuf::from(DEFAULT_DB), PathBuf::from)
+}
+
+/// Dossier de l'écran : la variable s'il y en a une, sinon `/app/web` s'il existe (image).
+fn web_dir_from_lookup(
+    lookup: &impl Fn(&str) -> Option<String>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<PathBuf> {
+    lookup(WEB_DIR_VAR)
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(DEFAULT_WEB_DIR)).filter(|p| exists(p)))
 }
 
 fn addr_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<SocketAddr> {
@@ -177,6 +195,23 @@ mod tests {
         let c = config(&[(ADDR_VAR, "127.0.0.1:9000"), (DB_VAR, "  ")]).expect("config");
         assert_eq!(c.addr, "127.0.0.1:9000".parse().expect("adresse"));
         assert_eq!(c.db_path, PathBuf::from(DEFAULT_DB));
+    }
+
+    #[test]
+    fn web_dir_from_variable_or_image_default() {
+        let none = |_: &str| None;
+        assert_eq!(web_dir_from_lookup(&none, |_| false), None);
+        assert_eq!(
+            web_dir_from_lookup(&none, |_| true),
+            Some(PathBuf::from("/app/web"))
+        );
+        let set = |key: &str| (key == WEB_DIR_VAR).then(|| "/srv/ecran".to_owned());
+        assert_eq!(
+            web_dir_from_lookup(&set, |_| false),
+            Some(PathBuf::from("/srv/ecran"))
+        );
+        let blank = |key: &str| (key == WEB_DIR_VAR).then(|| "  ".to_owned());
+        assert_eq!(web_dir_from_lookup(&blank, |_| false), None);
     }
 
     #[test]

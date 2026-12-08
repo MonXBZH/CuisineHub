@@ -1,0 +1,7 @@
+# Construction de l'écran : `trunk build --release` (dans crates/web) → dist/.
+[build]
+target = "index.html"
+dist = "dist"
+# Aucun script en ligne (CSP sans 'unsafe-inline') : trunk garde ses préchargements, mais le
+# démarrage passe par start.js, référencé par src.
+pattern_script = ""
