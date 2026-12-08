@@ -334,6 +334,14 @@ mod tests {
     }
 
     #[test]
+    fn default_time_zone_is_paris() {
+        // 31/12/2026 à 23 h 30 UTC : déjà le 1er janvier à Paris.
+        let new_year_eve = std::time::UNIX_EPOCH + std::time::Duration::from_mins(29_979_330);
+        let today = config(&[]).expect("défauts").household.today(new_year_eve);
+        assert_eq!(today.to_string(), "2027-01-01");
+    }
+
+    #[test]
     fn rejects_invalid_address_with_clear_message() {
         let err = config(&[(ADDR_VAR, "port 80")]).expect_err("invalide");
         assert!(err.to_string().contains(ADDR_VAR));

@@ -34,18 +34,20 @@ impl Household {
     }
 
     /// Date du jour au foyer à l'instant `now`.
+    ///
+    /// # Panics
+    /// Seulement pour une horloge hors de ±9999 ans, impossible pour une horloge système réelle.
     #[must_use]
     pub fn today(&self, now: SystemTime) -> NaiveDate {
-        // Hors de ±9999 ans seulement : impossible pour une horloge système réelle.
-        let instant = jiff::Timestamp::try_from(now).unwrap_or(jiff::Timestamp::MAX);
+        let instant =
+            jiff::Timestamp::try_from(now).expect("horloge système entre les années -9999 et 9999");
         let date = instant.to_zoned_datetime(self.tz.clone()).date();
-        // Les années de jiff (±9999) tiennent toutes dans celles de chrono.
         NaiveDate::from_ymd_opt(
             i32::from(date.year()),
             u32::from(date.month().unsigned_abs()),
             u32::from(date.day().unsigned_abs()),
         )
-        .unwrap_or_default()
+        .expect("toute date de jiff (±9999 ans) existe dans chrono")
     }
 }
 

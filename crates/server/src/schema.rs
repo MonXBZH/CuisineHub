@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     );
 ",
     // v3 : stock, courses et recettes (quantités en centièmes, instants en secondes Unix).
+    // Tables STRICT : un type inattendu est refusé au lieu d'être converti en silence.
     "
     CREATE TABLE products (
         id         TEXT PRIMARY KEY,
@@ -33,24 +34,25 @@ const MIGRATIONS: &[&str] = &[
         aisle      TEXT NOT NULL,
         pack       INTEGER NOT NULL CHECK (pack > 0),
         step       INTEGER NOT NULL CHECK (step > 0),
-        shelf_days INTEGER CHECK (shelf_days >= 0),
+        shelf_days INTEGER CHECK (shelf_days BETWEEN 0 AND 36500),
         each_qty   INTEGER CHECK (each_qty > 0),
         minimum    INTEGER CHECK (minimum > 0),
         created_at INTEGER NOT NULL
-    );
+    ) STRICT;
     CREATE TABLE stock (
         product_id TEXT PRIMARY KEY REFERENCES products (id) ON DELETE RESTRICT,
         qty        INTEGER NOT NULL CHECK (qty >= 0),
-        expires    TEXT
-    ) WITHOUT ROWID;
-    -- Ordre des lignes (rowid) = ordre des cartes ; instants en millisecondes comme `QuickCard`.
+        expires    TEXT CHECK (expires IS NULL OR date(expires) IS expires)
+    ) WITHOUT ROWID, STRICT;
+    -- Instants en millisecondes, comme `QuickCard` ; `position` = ordre des cartes.
     CREATE TABLE quick_cards (
         id         TEXT PRIMARY KEY,
         product_id TEXT NOT NULL UNIQUE REFERENCES products (id) ON DELETE RESTRICT,
         qty        INTEGER NOT NULL CHECK (qty > 0),
+        position   INTEGER NOT NULL UNIQUE CHECK (position >= 0),
         created_ms INTEGER NOT NULL,
         used_ms    INTEGER NOT NULL
-    );
+    ) STRICT;
     CREATE TABLE recipes (
         id         TEXT PRIMARY KEY,
         title      TEXT NOT NULL,
@@ -58,41 +60,42 @@ const MIGRATIONS: &[&str] = &[
         minutes    INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1440),
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
-    );
+    ) STRICT;
     CREATE TABLE recipe_ingredients (
         recipe_id  TEXT NOT NULL REFERENCES recipes (id) ON DELETE CASCADE,
-        position   INTEGER NOT NULL,
+        position   INTEGER NOT NULL CHECK (position >= 0),
         label      TEXT,
         product_id TEXT REFERENCES products (id) ON DELETE RESTRICT,
-        qty        INTEGER CHECK (qty >= 0),
+        qty        INTEGER CHECK (qty > 0),
         PRIMARY KEY (recipe_id, position),
         CHECK ((product_id IS NULL) = (qty IS NULL)),
         CHECK (label IS NOT NULL OR product_id IS NOT NULL)
-    ) WITHOUT ROWID;
+    ) WITHOUT ROWID, STRICT;
     CREATE INDEX recipe_ingredients_product ON recipe_ingredients (product_id);
     CREATE TABLE recipe_steps (
         recipe_id TEXT NOT NULL REFERENCES recipes (id) ON DELETE CASCADE,
-        position  INTEGER NOT NULL,
+        position  INTEGER NOT NULL CHECK (position >= 0),
         text      TEXT NOT NULL,
         PRIMARY KEY (recipe_id, position)
-    ) WITHOUT ROWID;
+    ) WITHOUT ROWID, STRICT;
     -- Un achat : ce qui a été ajouté au stock au cochage, pour le défaire exactement.
     CREATE TABLE purchases (
         id         INTEGER PRIMARY KEY,
         product_id TEXT REFERENCES products (id) ON DELETE RESTRICT,
         added_qty  INTEGER NOT NULL DEFAULT 0 CHECK (added_qty >= 0),
         checked_at INTEGER NOT NULL
-    );
+    ) STRICT;
     CREATE INDEX purchases_product ON purchases (product_id);
     CREATE INDEX purchases_checked_at ON purchases (checked_at);
     -- Lignes de courses. `recipe` : une ligne par produit suivi, regroupées par `batch` (un ajout
     -- de la recette) ; `minimum` : n'existe qu'une fois cochée ; `manual` : produit et quantité,
-    -- ou libellé libre seul. `purchase_id` non nul = ligne dans « Acheté ».
+    -- ou libellé libre seul. `purchase_id` non nul = ligne dans « Acheté » ; supprimer l'achat
+    -- supprime ses lignes (purge, « Vider ») : pour décocher, détacher les lignes d'abord.
     CREATE TABLE shopping_items (
         id          INTEGER PRIMARY KEY,
         product_id  TEXT REFERENCES products (id) ON DELETE RESTRICT,
         label       TEXT,
-        qty         INTEGER CHECK (qty >= 0),
+        qty         INTEGER CHECK (qty > 0),
         origin      TEXT NOT NULL CHECK (origin IN ('manual', 'recipe', 'minimum')),
         recipe_id   TEXT REFERENCES recipes (id) ON DELETE CASCADE,
         servings    INTEGER CHECK (servings BETWEEN 1 AND 100),
@@ -107,21 +110,26 @@ const MIGRATIONS: &[&str] = &[
             ELSE recipe_id IS NULL AND ((product_id IS NOT NULL AND qty IS NOT NULL AND label IS NULL)
                 OR (product_id IS NULL AND qty IS NULL AND label IS NOT NULL))
         END)
-    );
-    CREATE INDEX shopping_items_product ON shopping_items (product_id);
-    CREATE INDEX shopping_items_recipe ON shopping_items (recipe_id, batch);
+    ) STRICT;
+    -- Lignes en attente : ce que lisent la liste, le cochage et la cuisson.
+    CREATE INDEX shopping_items_pending_product ON shopping_items (product_id)
+        WHERE purchase_id IS NULL;
+    CREATE INDEX shopping_items_pending_recipe ON shopping_items (recipe_id, batch)
+        WHERE purchase_id IS NULL;
     CREATE INDEX shopping_items_purchase ON shopping_items (purchase_id);
-    -- Cuisson : quantités réellement retirées et lignes de courses retirées, pour l'annulation.
+    -- Cuisson : quantités réellement retirées et lignes de courses retirées (JSON), pour
+    -- l'annulation.
     CREATE TABLE cook_events (
         id            INTEGER PRIMARY KEY,
         recipe_id     TEXT NOT NULL REFERENCES recipes (id) ON DELETE CASCADE,
         servings      INTEGER NOT NULL CHECK (servings BETWEEN 1 AND 100),
-        removed       TEXT NOT NULL,
-        removed_items TEXT,
+        removed       TEXT NOT NULL CHECK (json_valid(removed)),
+        removed_items TEXT CHECK (removed_items IS NULL OR json_valid(removed_items)),
         created_at    INTEGER NOT NULL,
         undone        INTEGER NOT NULL DEFAULT 0 CHECK (undone IN (0, 1))
-    );
+    ) STRICT;
     CREATE INDEX cook_events_recipe ON cook_events (recipe_id);
+    CREATE INDEX cook_events_created_at ON cook_events (created_at);
 ",
 ];
 
@@ -249,6 +257,7 @@ mod tests {
         )
         .expect("ligne de recette");
         for (columns, values) in [
+            ("origin, product_id, qty", "'manual', 'p-1', 0"),
             ("origin", "'manual'"),
             ("origin, product_id", "'manual', 'p-1'"),
             ("origin, label, qty", "'manual', 'Éponges', 100"),
@@ -261,6 +270,80 @@ mod tests {
         ] {
             assert!(insert(columns, values).is_err(), "{columns} = {values}");
         }
+    }
+
+    /// Base migrée avec un produit `p-1` et une recette `r-1`.
+    fn seeded() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        migrate(&mut conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO products (id, name, normalized, unit, aisle, pack, step, created_at)
+                 VALUES ('p-1', 'Lait', 'LAIT', 'ml', 'Crèmerie', 100000, 10000, 0);
+             INSERT INTO recipes (id, title, servings, minutes, created_at, updated_at)
+                 VALUES ('r-1', 'Gratin', 6, 60, 0, 0);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn checks_refuse_malformed_values() {
+        let conn = seeded();
+        for sql in [
+            "INSERT INTO stock (product_id, qty, expires) VALUES ('p-1', 100, 'demain')",
+            "INSERT INTO stock (product_id, qty, expires) VALUES ('p-1', 100, '2026-02-30')",
+            "INSERT INTO cook_events (recipe_id, servings, removed, created_at)
+                 VALUES ('r-1', 2, 'pas du json', 0)",
+            "INSERT INTO cook_events (recipe_id, servings, removed, removed_items, created_at)
+                 VALUES ('r-1', 2, '[]', '{', 0)",
+            "INSERT INTO recipe_steps (recipe_id, position, text) VALUES ('r-1', -1, 'Cuire')",
+            "INSERT INTO recipe_ingredients (recipe_id, position, label) VALUES ('r-1', -1, 'Sel')",
+            "INSERT INTO recipe_ingredients (recipe_id, position, product_id, qty)
+                 VALUES ('r-1', 0, 'p-1', 0)",
+        ] {
+            assert!(conn.execute(sql, []).is_err(), "{sql}");
+        }
+        conn.execute(
+            "INSERT INTO stock (product_id, qty, expires) VALUES ('p-1', 100, '2026-12-31')",
+            [],
+        )
+        .expect("date valide");
+        conn.execute(
+            "INSERT INTO cook_events (recipe_id, servings, removed, removed_items, created_at)
+                 VALUES ('r-1', 2, '[[\"p-1\", 100]]', NULL, 0)",
+            [],
+        )
+        .expect("JSON valide");
+    }
+
+    #[test]
+    fn products_used_by_a_card_or_a_recipe_cannot_be_deleted() {
+        let conn = seeded();
+        conn.execute(
+            "INSERT INTO recipe_ingredients (recipe_id, position, product_id, qty)
+                 VALUES ('r-1', 0, 'p-1', 100)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute("DELETE FROM products WHERE id = 'p-1'", [])
+                .is_err()
+        );
+        conn.execute("DELETE FROM recipe_ingredients", []).unwrap();
+        conn.execute(
+            "INSERT INTO quick_cards (id, product_id, qty, position, created_ms, used_ms)
+                 VALUES ('c-1', 'p-1', 100, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute("DELETE FROM products WHERE id = 'p-1'", [])
+                .is_err()
+        );
+        conn.execute("DELETE FROM quick_cards", []).unwrap();
+        conn.execute("DELETE FROM products WHERE id = 'p-1'", [])
+            .expect("plus aucune référence");
     }
 
     #[test]

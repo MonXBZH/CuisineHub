@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use cuisine_core::{CardId, ProductId, Qty, QuickCard, QuickCards};
 use rusqlite::{Connection, Transaction};
 
-use super::StoreError;
+use super::{StoreError, is_constraint};
 
 /// Toutes les cartes, dans l'ordre de création.
 ///
@@ -12,7 +12,7 @@ use super::StoreError;
 /// Si la lecture échoue.
 pub fn load(conn: &Connection) -> Result<QuickCards, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, product_id, qty, created_ms, used_ms FROM quick_cards ORDER BY rowid",
+        "SELECT id, product_id, qty, created_ms, used_ms FROM quick_cards ORDER BY position",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(QuickCard {
@@ -29,22 +29,31 @@ pub fn load(conn: &Connection) -> Result<QuickCards, StoreError> {
 /// Enregistre l'état complet des cartes (remplace celui en base).
 ///
 /// # Errors
-/// Si l'écriture échoue (produit inconnu compris).
+/// [`StoreError::NotFound`] si une carte vise un produit inconnu, [`StoreError::Db`] sinon.
 pub fn save(tx: &Transaction<'_>, cards: &QuickCards) -> Result<(), StoreError> {
-    // Tout réécrire garde l'ordre des cartes dans celui des rowid (quelques dizaines de lignes).
+    // Tout réécrire (quelques dizaines de lignes) ; `position` garde l'ordre des cartes.
     tx.execute("DELETE FROM quick_cards", [])?;
     let mut insert = tx.prepare(
-        "INSERT INTO quick_cards (id, product_id, qty, created_ms, used_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO quick_cards (id, product_id, qty, position, created_ms, used_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
-    for card in cards.iter() {
-        insert.execute(rusqlite::params![
-            card.id.as_str(),
-            card.product.as_str(),
-            card.qty.hundredths(),
-            card.created.timestamp_millis(),
-            card.used.timestamp_millis(),
-        ])?;
+    for (position, card) in cards.iter().enumerate() {
+        insert
+            .execute(rusqlite::params![
+                card.id.as_str(),
+                card.product.as_str(),
+                card.qty.hundredths(),
+                position,
+                card.created.timestamp_millis(),
+                card.used.timestamp_millis(),
+            ])
+            .map_err(|err| {
+                if is_constraint(&err, rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
+                    StoreError::NotFound
+                } else {
+                    StoreError::Db(err)
+                }
+            })?;
     }
     Ok(())
 }
@@ -115,6 +124,26 @@ mod tests {
     }
 
     #[test]
+    fn order_survives_renumbered_rowids() {
+        let mut conn = memory_db();
+        let tx = conn.transaction().unwrap();
+        let rice = products::create(&tx, &new_product("Riz", Unit::G)).unwrap();
+        let eggs = products::create(&tx, &new_product("Œufs", Unit::Pc)).unwrap();
+        let mut cards = QuickCards::default();
+        cards
+            .save(&rice, Qty::units(500), at(2_000), OnDuplicate::Report)
+            .unwrap();
+        cards
+            .save(&eggs, Qty::units(6), at(1_000), OnDuplicate::Report)
+            .unwrap();
+        save(&tx, &cards).unwrap();
+        // Une copie (VACUUM INTO…) peut renuméroter les lignes : l'ordre ne doit pas en dépendre.
+        tx.execute("UPDATE quick_cards SET rowid = 100 - rowid", [])
+            .unwrap();
+        assert_eq!(load(&tx).unwrap(), cards);
+    }
+
+    #[test]
     fn card_for_an_unknown_product_is_refused() {
         let mut conn = memory_db();
         let tx = conn.transaction().unwrap();
@@ -127,6 +156,6 @@ mod tests {
                 OnDuplicate::Report,
             )
             .unwrap();
-        assert!(matches!(save(&tx, &cards), Err(StoreError::Db(_))));
+        assert!(matches!(save(&tx, &cards), Err(StoreError::NotFound)));
     }
 }

@@ -1,7 +1,10 @@
 //! Accès aux données métier (produits, stock, cartes) au-dessus de `cuisine-core`.
 //!
-//! Les écritures prennent une `Transaction` : l'appelant l'ouvre (`BEGIN IMMEDIATE`) et y regroupe
-//! tout ce qui doit réussir ou échouer ensemble. Les lectures prennent une simple `Connection`.
+//! Les écritures prennent une `Transaction` que l'appelant **doit** ouvrir avec
+//! `TransactionBehavior::Immediate` (`BEGIN IMMEDIATE`) et où il regroupe tout ce qui doit réussir
+//! ou échouer ensemble : les fonctions lisent puis écrivent, et seul ce verrou d'écriture pris
+//! d'emblée garantit qu'aucune autre écriture ne se glisse entre les deux. Les lectures prennent
+//! une simple `Connection`.
 
 pub mod cards;
 pub mod products;
@@ -29,6 +32,12 @@ pub enum StoreError {
     /// Erreur de la base.
     #[error("base de données : {0}")]
     Db(#[from] rusqlite::Error),
+}
+
+/// Vrai si `err` est la violation de contrainte SQLite `code` (code étendu, ex.
+/// `rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE`).
+fn is_constraint(err: &rusqlite::Error, code: std::ffi::c_int) -> bool {
+    matches!(err, rusqlite::Error::SqliteFailure(e, _) if e.extended_code == code)
 }
 
 /// Erreur de conversion d'une colonne texte relue en base.

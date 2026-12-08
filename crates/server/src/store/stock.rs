@@ -1,11 +1,14 @@
 //! Stock en base : chaque écriture relit la ligne du produit, applique la règle de
 //! `cuisine_core::Stock` et réécrit le résultat.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use cuisine_core::{Catalog, ProductId, Qty, Stock, StockEntry};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction};
 
 use super::{StoreError, text_conversion_error};
+
+/// Années de péremption acceptées : au-delà, c'est une faute de frappe.
+const EXPIRY_YEARS: std::ops::RangeInclusive<i32> = 2000..=2200;
 
 /// Format des dates de péremption en base.
 const DATE_FORMAT: &str = "%Y-%m-%d";
@@ -78,12 +81,18 @@ pub fn set(
 /// Fixe ou efface la péremption d'un produit en stock ; sans effet s'il n'y a jamais été.
 ///
 /// # Errors
-/// Si la base échoue.
+/// [`StoreError::Invalid`] pour une année hors de 2000 à 2200, [`StoreError::Db`] si la base
+/// échoue.
 pub fn set_expiry(
     tx: &Transaction<'_>,
     product: &ProductId,
     date: Option<NaiveDate>,
 ) -> Result<(), StoreError> {
+    if date.is_some_and(|d| !EXPIRY_YEARS.contains(&d.year())) {
+        return Err(StoreError::Invalid(
+            "La date de péremption doit être entre l'an 2000 et l'an 2200.".to_owned(),
+        ));
+    }
     let mut stock = load_one(tx, product)?;
     stock.set_expiry(product, date);
     write_one(tx, &stock, product)
@@ -248,6 +257,29 @@ mod tests {
         assert!(
             load(&tx).unwrap().get(&salt).is_none(),
             "jamais en stock : sans effet"
+        );
+    }
+
+    #[test]
+    fn set_expiry_refuses_absurd_years() {
+        let mut conn = memory_db();
+        let tx = conn.transaction().unwrap();
+        let (catalog, milk, _) = setup(&tx);
+        add(&tx, &catalog, &milk, Qty::units(1000), day("2026-12-08")).unwrap();
+        for date in ["1999-12-31", "2201-01-01"] {
+            assert!(
+                matches!(
+                    set_expiry(&tx, &milk, Some(day(date))),
+                    Err(StoreError::Invalid(_))
+                ),
+                "{date}"
+            );
+        }
+        set_expiry(&tx, &milk, Some(day("2000-01-01"))).unwrap();
+        set_expiry(&tx, &milk, Some(day("2200-12-31"))).unwrap();
+        assert_eq!(
+            load(&tx).unwrap().get(&milk).unwrap().expires,
+            Some(day("2200-12-31"))
         );
     }
 

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use cuisine_core::{AISLES, Catalog, Product, ProductId, Qty, Unit, is_aisle, normalize};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
-use super::{StoreError, text_conversion_error};
+use super::{StoreError, is_constraint, text_conversion_error};
 
 /// Produit à créer. Conditionnement et pas absents : défauts de l'unité.
 #[derive(Debug, Clone)]
@@ -50,6 +50,9 @@ pub struct ProductPatch {
 /// Longueur maximale d'un nom, en caractères.
 const NAME_MAX_CHARS: usize = 80;
 
+/// Conservation la plus longue acceptée, en jours (cent ans).
+const SHELF_DAYS_MAX: u32 = 36_500;
+
 /// Tentatives de tirage d'un identifiant libre (2³² possibilités : une suffit en pratique).
 const ID_ATTEMPTS: usize = 8;
 
@@ -67,9 +70,7 @@ pub fn create(tx: &Transaction<'_>, new: &NewProduct) -> Result<ProductId, Store
         "conditionnement",
     )?;
     let step = positive(new.step.unwrap_or(default_step(new.unit)), "pas")?;
-    if let Some(existing) = find_by_key(tx, &key, None)? {
-        return Err(StoreError::Duplicate { existing });
-    }
+    let shelf_days = checked_shelf_days(new.shelf_days)?;
     let id = free_id(tx)?;
     tx.execute(
         "INSERT INTO products
@@ -83,12 +84,13 @@ pub fn create(tx: &Transaction<'_>, new: &NewProduct) -> Result<ProductId, Store
             new.aisle,
             pack.hundredths(),
             step.hundredths(),
-            new.shelf_days,
+            shelf_days,
             nonzero(new.each).map(Qty::hundredths),
             nonzero(new.minimum).map(Qty::hundredths),
             crate::auth::unix_now(),
         ],
-    )?;
+    )
+    .map_err(|err| duplicate_or(tx, &key, err))?;
     Ok(id)
 }
 
@@ -113,13 +115,11 @@ pub fn update(
         None => current.name.as_str(),
     };
     let key = name_key(name)?;
-    if let Some(existing) = find_by_key(tx, &key, Some(id))? {
-        return Err(StoreError::Duplicate { existing });
-    }
     let aisle = patch.aisle.as_deref().unwrap_or(&current.category);
     check_aisle(aisle)?;
     let pack = positive(patch.pack.unwrap_or(current.pack), "conditionnement")?;
     let step = positive(patch.step.unwrap_or(current.step), "pas")?;
+    let shelf_days = checked_shelf_days(patch.shelf_days.unwrap_or(current.shelf_days))?;
     tx.execute(
         "UPDATE products SET name = ?2, normalized = ?3, aisle = ?4, pack = ?5, step = ?6,
              shelf_days = ?7, each_qty = ?8, minimum = ?9
@@ -131,11 +131,12 @@ pub fn update(
             aisle,
             pack.hundredths(),
             step.hundredths(),
-            patch.shelf_days.unwrap_or(current.shelf_days),
+            shelf_days,
             nonzero(patch.each.unwrap_or(current.each)).map(Qty::hundredths),
             minimum.map(Qty::hundredths),
         ],
-    )?;
+    )
+    .map_err(|err| duplicate_or(tx, &key, err))?;
     Ok(())
 }
 
@@ -190,7 +191,7 @@ fn checked_name(name: &str) -> Result<&str, StoreError> {
             "Le nom doit faire entre 1 et {NAME_MAX_CHARS} caractères."
         )));
     }
-    if name.chars().any(char::is_control) {
+    if name.chars().any(|c| c.is_control() || is_invisible(c)) {
         return Err(StoreError::Invalid(
             "Le nom contient un caractère non autorisé.".to_owned(),
         ));
@@ -198,8 +199,26 @@ fn checked_name(name: &str) -> Result<&str, StoreError> {
     Ok(name)
 }
 
+/// Caractères invisibles ou de contrôle du sens d'écriture : un nom qui s'affiche pareil qu'un
+/// autre sans être égal tromperait l'unicité et l'écran.
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+fn checked_shelf_days(days: Option<u32>) -> Result<Option<u32>, StoreError> {
+    match days {
+        Some(days) if days > SHELF_DAYS_MAX => Err(StoreError::Invalid(format!(
+            "La conservation ne peut dépasser {SHELF_DAYS_MAX} jours."
+        ))),
+        _ => Ok(days),
+    }
+}
+
 /// Clé d'unicité : nom normalisé, chaque mot sans son « s » ou « x » final, pour que
 /// « Pomme de terre » et « pommes de terre » désignent le même produit.
+///
+/// Cette clé est enregistrée dans `products.normalized` (contrainte `UNIQUE`) : changer la règle
+/// exige une migration qui recalcule la colonne (et traite les nouveaux doublons).
 fn name_key(name: &str) -> Result<String, StoreError> {
     let key = normalize(name)
         .split(' ')
@@ -244,20 +263,27 @@ fn nonzero(qty: Option<Qty>) -> Option<Qty> {
     qty.filter(|q| !q.is_zero())
 }
 
-/// Produit portant déjà la clé `key`, autre que `except`.
-fn find_by_key(
-    conn: &Connection,
-    key: &str,
-    except: Option<&ProductId>,
-) -> Result<Option<ProductId>, StoreError> {
-    Ok(conn
+/// Violation de l'unicité du nom normalisé : [`StoreError::Duplicate`] avec le produit qui porte
+/// déjà la clé ; toute autre erreur reste une erreur de base. L'unicité n'est vérifiée que par la
+/// base : pas de lecture préalable qu'une écriture concurrente pourrait devancer.
+fn duplicate_or(conn: &Connection, key: &str, err: rusqlite::Error) -> StoreError {
+    if !is_constraint(&err, rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE) {
+        return StoreError::Db(err);
+    }
+    let existing = conn
         .query_row(
-            "SELECT id FROM products WHERE normalized = ?1 AND id IS NOT ?2",
-            rusqlite::params![key, except.map(ProductId::as_str)],
+            "SELECT id FROM products WHERE normalized = ?1",
+            [key],
             |row| row.get::<_, String>(0),
         )
-        .optional()?
-        .map(ProductId::new))
+        .optional();
+    match existing {
+        Ok(Some(id)) => StoreError::Duplicate {
+            existing: ProductId::new(id),
+        },
+        Ok(None) => StoreError::Db(err),
+        Err(read) => StoreError::Db(read),
+    }
 }
 
 fn free_id(conn: &Connection) -> Result<ProductId, StoreError> {
@@ -424,7 +450,29 @@ pub(crate) mod tests {
                 "{name:?}"
             );
         }
+        for hidden in [
+            "\u{200B}", "\u{200F}", "\u{2028}", "\u{202E}", "\u{2066}", "\u{2069}", "\u{FEFF}",
+        ] {
+            let name = format!("Lait{hidden}cru");
+            assert!(
+                !invalid(create(&tx, &new_product(&name, Unit::Ml))).is_empty(),
+                "{name:?}"
+            );
+        }
         create(&tx, &new_product(&"é".repeat(80), Unit::G)).expect("80 caractères acceptés");
+        let mut forever = new_product("Miel", Unit::G);
+        forever.shelf_days = Some(36_501);
+        invalid(create(&tx, &forever));
+        forever.shelf_days = Some(36_500);
+        let honey = create(&tx, &forever).expect("cent ans acceptés");
+        invalid(update(
+            &tx,
+            &honey,
+            &ProductPatch {
+                shelf_days: Some(Some(36_501)),
+                ..ProductPatch::default()
+            },
+        ));
         let mut bad_aisle = new_product("Lait", Unit::Ml);
         bad_aisle.aisle = "crèmerie".to_owned();
         assert!(invalid(create(&tx, &bad_aisle)).contains("rayon"));
