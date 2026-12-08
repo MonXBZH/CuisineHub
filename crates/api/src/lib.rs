@@ -1,6 +1,277 @@
 //! Types JSON des requêtes et réponses de l'API `/api/…`, partagés par le serveur
 //! (`cuisinehub-server`) et l'écran (`cuisine-web`) : un changement d'API casse la compilation
 //! des deux côtés. Serde seulement, aucune logique.
+//!
+//! Les quantités circulent en texte : saisies telles quelles (« 1,5 kg »), lues par le serveur
+//! dans l'unité du produit ; renvoyées déjà formatées (`Qty::display`).
 
-// Types de domaine (quantités, unités) repris par les types JSON à partir de la tâche 2.
-use cuisine_core as _;
+use chrono::NaiveDate;
+pub use cuisine_core::{CardId, ProductId, StepDirection, Unit};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Partie de l'état qui a changé, annoncée par l'événement SSE `changed` de `GET /api/events`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Topic {
+    /// Stock.
+    Stock,
+    /// Produits.
+    Products,
+    /// Cartes rapides.
+    Cards,
+    /// Recettes.
+    Recipes,
+    /// Courses.
+    Shopping,
+}
+
+impl Topic {
+    /// Donnée de l'événement SSE (`stock`, `products`…).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stock => "stock",
+            Self::Products => "products",
+            Self::Cards => "cards",
+            Self::Recipes => "recipes",
+            Self::Shopping => "shopping",
+        }
+    }
+}
+
+/// Corps de toute réponse d'erreur.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// Message en français, à montrer tel quel.
+    pub error: String,
+    /// Produit qui porte déjà ce nom (409 à la création ou au renommage).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<ProductId>,
+    /// Carte qui existe déjà pour ce produit (409 sur `POST /api/stock/add` en `report`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardView>,
+}
+
+/// Produit du catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductView {
+    /// Identifiant.
+    pub id: ProductId,
+    /// Nom affiché.
+    pub name: String,
+    /// Unité de base.
+    pub unit: Unit,
+    /// Rayon.
+    pub aisle: String,
+    /// Conditionnement, formaté.
+    pub pack: String,
+    /// Pas des −/+, formaté.
+    pub step: String,
+    /// Conservation en jours.
+    pub shelf_days: Option<u32>,
+    /// Poids moyen d'une pièce, formaté.
+    pub each: Option<String>,
+    /// Quantité à garder en stock, formatée.
+    pub minimum: Option<String>,
+}
+
+/// `POST /api/products`. Quantités en texte ; absentes : défauts de l'unité.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewProduct {
+    /// Nom (1 à 80 caractères).
+    pub name: String,
+    /// Unité de base, fixée pour toujours.
+    pub unit: Unit,
+    /// Rayon, un des `cuisine_core::AISLES`.
+    pub aisle: String,
+    /// Conditionnement (« 1 kg »).
+    #[serde(default)]
+    pub pack: Option<String>,
+    /// Pas des −/+.
+    #[serde(default)]
+    pub step: Option<String>,
+    /// Conservation en jours.
+    #[serde(default)]
+    pub shelf_days: Option<u32>,
+    /// Poids moyen d'une pièce, en grammes (« 120 g »).
+    #[serde(default)]
+    pub each: Option<String>,
+    /// Quantité à garder en stock.
+    #[serde(default)]
+    pub minimum: Option<String>,
+}
+
+/// `PATCH /api/products/{id}` : champ absent = inchangé ; `null` = retiré (champs facultatifs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductPatch {
+    /// Nouveau nom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Nouveau rayon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aisle: Option<String>,
+    /// Nouveau conditionnement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
+    /// Nouveau pas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// Conservation en jours.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub shelf_days: Option<Option<u32>>,
+    /// Poids moyen d'une pièce, en grammes.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub each: Option<Option<String>>,
+    /// Quantité à garder en stock.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub minimum: Option<Option<String>>,
+}
+
+/// Champ présent (même `null`) : `Some(valeur)` ; l'absence donne `None` par `default`.
+#[allow(
+    clippy::option_option,
+    reason = "absent, `null` et valeur sont trois cas voulus"
+)]
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// `GET /api/stock` : tous les produits, par rayon dans l'ordre du magasin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StockView {
+    /// Rayons non vides.
+    pub aisles: Vec<AisleView>,
+}
+
+/// Un rayon du stock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AisleView {
+    /// Nom du rayon.
+    pub aisle: String,
+    /// Produits du rayon, par nom.
+    pub items: Vec<StockItem>,
+}
+
+/// Ligne du stock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StockItem {
+    /// Produit.
+    pub product: ProductId,
+    /// Nom affiché.
+    pub name: String,
+    /// Unité de base.
+    pub unit: Unit,
+    /// Quantité formatée (« 1,5 kg »).
+    pub qty_text: String,
+    /// Péremption la plus proche, si connue.
+    pub expires: Option<NaiveDate>,
+    /// Minimum formaté, s'il existe.
+    pub minimum_text: Option<String>,
+    /// Vrai si un minimum existe et n'est pas atteint.
+    pub below_minimum: bool,
+    /// Vrai si la quantité est nulle.
+    pub depleted: bool,
+}
+
+/// Que faire si une carte rapide existe déjà pour le produit ajouté.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnDuplicateCard {
+    /// Ne rien faire et renvoyer la carte existante (409).
+    Report,
+    /// Remplacer la carte, puis ajouter au stock.
+    Replace,
+}
+
+/// `POST /api/stock/add`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddStock {
+    /// Produit.
+    pub product: ProductId,
+    /// Quantité saisie (« 2 kg »).
+    pub amount: String,
+    /// Conduite si une carte existe déjà.
+    pub on_duplicate_card: OnDuplicateCard,
+}
+
+/// `POST /api/stock/{product}/step` et `POST /api/cards/{id}/step`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRequest {
+    /// `up` ou `down`.
+    pub direction: StepDirection,
+}
+
+/// `PUT /api/stock/{product}` : nouvelle quantité (« 0 » pour épuisé).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetStock {
+    /// Quantité saisie.
+    pub amount: String,
+}
+
+/// `PUT /api/stock/{product}/expiry`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetExpiry {
+    /// Péremption, ou `null` pour l'effacer.
+    pub date: Option<NaiveDate>,
+}
+
+/// Carte rapide.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardView {
+    /// Identifiant.
+    pub id: CardId,
+    /// Produit.
+    pub product: ProductId,
+    /// Nom du produit.
+    pub name: String,
+    /// Unité du produit.
+    pub unit: Unit,
+    /// Quantité de la carte, formatée.
+    pub qty_text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_distinguishes_absent_from_null() {
+        let patch: ProductPatch =
+            serde_json::from_str(r#"{"minimum":null,"each":"120 g"}"#).expect("json");
+        assert_eq!(patch.minimum, Some(None));
+        assert_eq!(patch.each, Some(Some("120 g".to_owned())));
+        assert_eq!(patch.shelf_days, None);
+        assert_eq!(patch.name, None);
+        let back = serde_json::to_value(&patch).expect("json");
+        assert_eq!(back, serde_json::json!({"minimum": null, "each": "120 g"}));
+    }
+
+    #[test]
+    fn enums_use_lowercase_words() {
+        assert_eq!(
+            serde_json::to_value(Topic::Shopping).expect("json"),
+            "shopping"
+        );
+        let add: AddStock = serde_json::from_str(
+            r#"{"product":"p-1","amount":"2 kg","on_duplicate_card":"replace"}"#,
+        )
+        .expect("json");
+        assert_eq!(add.on_duplicate_card, OnDuplicateCard::Replace);
+        let step: StepRequest = serde_json::from_str(r#"{"direction":"down"}"#).expect("json");
+        assert_eq!(step.direction, StepDirection::Down);
+    }
+}

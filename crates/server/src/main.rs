@@ -4,14 +4,13 @@
 //! efface le mot de passe généré (un nouveau sortira au prochain lancement).
 
 use std::io::IsTerminal;
-use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail};
 use cuisinehub_server::auth::{
     PasswordSource, check_password_length, clear_generated_password, hash_password,
     prepare_sessions, unix_now,
 };
-use cuisinehub_server::{Config, Database, app, probe};
+use cuisinehub_server::{Config, Database, app_until, probe, serve};
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
@@ -71,13 +70,13 @@ async fn main() -> Result<()> {
         "CuisineHub démarré"
     );
 
-    axum::serve(
-        listener,
-        app(db, &config).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    .context("serveur HTTP")?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    serve(listener, app_until(db, &config, stopped), async move {
+        shutdown_signal().await;
+        // Ferme les flux temps réel, sans quoi l'arrêt attendrait les écrans connectés.
+        let _ = stop.send(true);
+    })
+    .await;
     tracing::info!("CuisineHub arrêté");
     Ok(())
 }

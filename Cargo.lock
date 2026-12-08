@@ -408,8 +408,10 @@ dependencies = [
 name = "cuisine-api"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "cuisine-core",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -439,9 +441,13 @@ dependencies = [
  "argon2",
  "axum",
  "chrono",
+ "cuisine-api",
  "cuisine-core",
+ "futures-util",
  "getrandom",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff",
  "rpassword",
  "rusqlite",
@@ -2255,6 +2261,7 @@ dependencies = [
  "pin-project-lite",
  "sync_wrapper",
  "tokio",
+ "tokio-util",
  "tower-layer",
  "tower-service",
  "tracing",

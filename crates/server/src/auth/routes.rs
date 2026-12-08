@@ -62,7 +62,8 @@ impl AuthState {
 pub fn routes(state: &AppState) -> Router<AppState> {
     let protected = Router::new()
         .route("/", get(home))
-        .route("/logout", post(logout));
+        .route("/logout", post(logout))
+        .nest("/api", crate::api::routes());
     let protected = with_screen_files(protected, state.web_dir.as_deref())
         .layer(from_fn_with_state(state.clone(), require_session));
     Router::new()
