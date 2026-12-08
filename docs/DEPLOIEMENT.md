@@ -22,8 +22,8 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 
 | Variable | Rôle | Défaut |
 |---|---|---|
-| `CUISINEHUB_USER` | identifiant du compte (obligatoire) | aucun |
-| `CUISINEHUB_PASSWORD_HASH` | empreinte argon2id du mot de passe (obligatoire, sauf essai : prioritaire sur le clair) | aucun |
+| `CUISINEHUB_USER` | identifiant du compte | `cuisine` |
+| `CUISINEHUB_PASSWORD_HASH` | empreinte argon2id du mot de passe (prioritaire sur le clair) | absente : mot de passe généré au premier lancement (§3) |
 | `CUISINEHUB_PASSWORD` | mot de passe en clair (12 caractères minimum), pour un essai : avertissement au démarrage | aucun |
 | `CUISINEHUB_TRUSTED_PROXY` | IP exacte de NPM Plus vue par le conteneur (§4) | absente : connexion en local seulement |
 | `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `127.0.0.1` (fermé : à ouvrir sur l'IP interne que NPM Plus joint) |
@@ -32,7 +32,7 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) | `info` |
 | `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `<version>-dev` |
 
-Une variable vide compte comme absente. Le serveur refuse de démarrer sans identifiant ni mot de passe.
+Une variable vide compte comme absente. Sans mot de passe fourni, le serveur en génère un au premier lancement (§3).
 
 **Un port publié par Docker contourne le pare-feu de l'hôte** (ufw, firewalld) : Docker écrit ses propres règles
 iptables. Avec `0.0.0.0`, toute machine qui joint l'hôte sur le port 8080 atteint CuisineHub sans passer par NPM Plus.
@@ -78,7 +78,17 @@ construites par GitHub et publiées sur son registre (ghcr.io) :
 
 Un seul compte pour le foyer, posé par variables d'environnement.
 
-1. **Générer l'empreinte** (le mot de passe est demandé deux fois et n'est jamais écrit sur disque) :
+0. **Le plus simple : laisser CuisineHub générer le mot de passe.** Ne pose ni `CUISINEHUB_PASSWORD_HASH` ni
+   `CUISINEHUB_PASSWORD` (l'identifiant vaut `cuisine` sauf `CUISINEHUB_USER`) et lance le conteneur. Au premier
+   démarrage, le journal (`docker logs cuisinehub`, ou Portainer) affiche **une seule fois** une ligne
+   « aucun mot de passe fourni : identifiant « cuisine », mot de passe généré « … » » : note-le. Seule son empreinte
+   est gardée dans la base ; les démarrages suivants le réutilisent et ne l'affichent plus, sans déconnecter personne.
+   **Attention** : cette ligne reste lisible dans le journal par qui a accès à Docker ou à Portainer, jusqu'à la
+   rotation du journal. Ensuite, pose ta propre empreinte (points 1 et 2) ou accepte ce risque.
+   **Mot de passe oublié** : `docker compose run --rm cuisinehub reset-password` (efface le mot de passe généré, sur le
+   même volume `/data`), puis redémarre : un nouveau mot de passe est généré et affiché, et tous les appareils sont
+   déconnectés.
+1. **Ou générer l'empreinte** (le mot de passe est demandé deux fois et n'est jamais écrit sur disque) :
    ```sh
    docker run --rm -it ghcr.io/monxbzh/cuisinehub hash-password
    ```

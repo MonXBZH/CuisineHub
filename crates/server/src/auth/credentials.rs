@@ -1,13 +1,15 @@
 //! Compte unique lu dans l'environnement ; seule une empreinte argon2id est conservée.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{ARGON2ID_IDENT, Argon2, Params, PasswordHash};
+use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::Secret;
+use crate::db::Database;
 
 /// Identifiant du compte (`CUISINEHUB_USER`).
 pub const USER_VAR: &str = "CUISINEHUB_USER";
@@ -15,6 +17,15 @@ pub const USER_VAR: &str = "CUISINEHUB_USER";
 pub const HASH_VAR: &str = "CUISINEHUB_PASSWORD_HASH";
 /// Mot de passe en clair, accepté seulement sans empreinte (`CUISINEHUB_PASSWORD`).
 pub const PASSWORD_VAR: &str = "CUISINEHUB_PASSWORD";
+
+/// Identifiant par défaut quand `CUISINEHUB_USER` est absent ou vide.
+pub const DEFAULT_USER: &str = "cuisine";
+/// Clé de `auth_meta` où l'on garde l'empreinte du mot de passe généré (jamais le mot de passe).
+const GENERATED_KEY: &str = "generated_password_hash";
+/// Longueur du mot de passe généré.
+const GENERATED_CHARS: usize = 20;
+/// Sans `0 O o 1 l I` : rien à confondre en recopiant depuis le journal.
+const GENERATED_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
 
 /// Longueur minimale (en caractères) d'un mot de passe choisi ici.
 pub const MIN_PASSWORD_CHARS: usize = 12;
@@ -37,6 +48,8 @@ pub enum PasswordSource {
     Hash,
     /// Mot de passe en clair, haché au démarrage.
     Plaintext,
+    /// Généré au premier lancement ; l'empreinte vient de la base (voir `resolve_generated`).
+    Generated,
 }
 
 /// Le compte unique du hub.
@@ -91,18 +104,63 @@ fn validate_phc(raw: &str) -> Result<()> {
     Ok(())
 }
 
+/// Efface l'empreinte du mot de passe généré ; renvoie `true` s'il y en avait une.
+///
+/// # Errors
+/// Si la base échoue.
+pub fn clear_generated_password(db: &Database) -> Result<bool> {
+    db.with_conn(|conn| {
+        let n = conn
+            .execute("DELETE FROM auth_meta WHERE key = ?1", [GENERATED_KEY])
+            .context("effacement du mot de passe généré")?;
+        Ok(n > 0)
+    })
+}
+
+fn generate_password() -> Result<Zeroizing<String>> {
+    // Rejet au-delà du plus grand multiple de la taille de l'alphabet : pas de biais.
+    let limit = 256 - 256 % GENERATED_ALPHABET.len();
+    let mut password = Zeroizing::new(String::with_capacity(GENERATED_CHARS));
+    let mut buf = Zeroizing::new([0_u8; 32]);
+    while password.len() < GENERATED_CHARS {
+        getrandom::fill(&mut *buf).map_err(|e| anyhow!("hasard système indisponible : {e}"))?;
+        for &b in buf.iter().filter(|&&b| usize::from(b) < limit) {
+            if password.len() < GENERATED_CHARS {
+                password.push(char::from(
+                    GENERATED_ALPHABET[usize::from(b) % GENERATED_ALPHABET.len()],
+                ));
+            }
+        }
+    }
+    Ok(password)
+}
+
+/// Enregistre `phc` s'il n'y a pas encore d'empreinte générée ; renvoie celle qui est en base.
+fn store_generated(db: &Database, phc: &str) -> Result<String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO auth_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+            params![GENERATED_KEY, phc.as_bytes()],
+        )
+        .context("écriture du mot de passe généré")?;
+        let raw: Vec<u8> = conn
+            .query_row(
+                "SELECT value FROM auth_meta WHERE key = ?1",
+                [GENERATED_KEY],
+                |r| r.get(0),
+            )
+            .context("relecture du mot de passe généré")?;
+        String::from_utf8(raw).context("empreinte générée illisible")
+    })
+}
+
 impl Credentials {
     /// Lit le compte via `lookup`. Le `Vec` renvoyé contient les avertissements à journaliser.
     ///
     /// # Errors
     /// Si l'identifiant ou le mot de passe manque, ou si l'empreinte est illisible.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<(Self, Vec<String>)> {
-        let Some(user) = non_blank(lookup(USER_VAR)) else {
-            bail!(
-                "{USER_VAR} est obligatoire : pose l'identifiant du compte, puis {HASH_VAR} \
-                 (génère l'empreinte avec la commande `hash-password`)"
-            );
-        };
+        let user = non_blank(lookup(USER_VAR)).unwrap_or_else(|| DEFAULT_USER.to_owned());
         let hash = non_blank(lookup(HASH_VAR)).map(|h| h.trim().to_owned());
         let plain = non_blank(lookup(PASSWORD_VAR)).map(Zeroizing::new);
         let mut warnings = Vec::new();
@@ -122,10 +180,8 @@ impl Credentials {
                 ));
                 (hash_password(&plain)?, PasswordSource::Plaintext)
             }
-            (None, None) => bail!(
-                "{HASH_VAR} manquant : pose l'empreinte du mot de passe \
-                 (génère-la avec la commande `hash-password`), ou {PASSWORD_VAR} pour un essai"
-            ),
+            // Empreinte vide jusqu'à `resolve_generated` (qui a besoin de la base).
+            (None, None) => (String::new(), PasswordSource::Generated),
         };
         let credentials = Self {
             user: Secret::new(user.trim().to_owned()),
@@ -133,6 +189,39 @@ impl Credentials {
             source,
         };
         Ok((credentials, warnings))
+    }
+
+    /// Mode généré : lit l'empreinte stockée, ou génère un mot de passe au premier lancement,
+    /// en stocke l'empreinte et le renvoie (à afficher une seule fois). Sans effet ailleurs.
+    ///
+    /// # Errors
+    /// Si la base, le hasard système ou le calcul échoue, ou si l'empreinte stockée est illisible.
+    pub fn resolve_generated(&mut self, db: &Database) -> Result<Option<Zeroizing<String>>> {
+        if self.source != PasswordSource::Generated {
+            return Ok(None);
+        }
+        let stored = db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT value FROM auth_meta WHERE key = ?1",
+                [GENERATED_KEY],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .context("lecture du mot de passe généré")
+        })?;
+        if let Some(raw) = stored {
+            let phc = String::from_utf8(raw).context("empreinte générée illisible")?;
+            validate_phc(&phc)?;
+            self.phc = Secret::new(phc);
+            return Ok(None);
+        }
+        let password = generate_password()?;
+        let phc = hash_password(&password)?;
+        let kept = store_generated(db, &phc)?;
+        // Un autre démarrage simultané a écrit le sien d'abord : on l'adopte, et le nôtre ne vaut rien.
+        let shown = (kept == phc).then_some(password);
+        self.phc = Secret::new(kept);
+        Ok(shown)
     }
 
     /// Vérifie le couple ; fait toujours un calcul argon2 (bloquant : à lancer hors du runtime).
@@ -160,6 +249,12 @@ impl Credentials {
             .into()
     }
 
+    /// Identifiant du compte (pas un secret : il figure dans le message de génération).
+    #[must_use]
+    pub fn user(&self) -> &str {
+        self.user.expose()
+    }
+
     /// Origine du mot de passe configuré.
     #[must_use]
     pub fn source(&self) -> PasswordSource {
@@ -183,21 +278,107 @@ mod tests {
         hash_password(password).expect("hash")
     }
 
-    #[test]
-    fn missing_user_refuses_to_start() {
-        let err = creds(&[(PASSWORD_VAR, "x")]).expect_err("sans identifiant");
-        assert!(err.to_string().contains(USER_VAR));
-        assert!(err.to_string().contains("hash-password"));
-        let blank = creds(&[(USER_VAR, "  "), (PASSWORD_VAR, "x")]).expect_err("vide");
-        assert!(blank.to_string().contains(USER_VAR));
+    fn temp_db() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().expect("dossier");
+        let db = Database::open(&dir.path().join("t.db")).expect("base");
+        (dir, db)
     }
 
     #[test]
-    fn missing_password_refuses_to_start() {
-        let err = creds(&[(USER_VAR, "marie")]).expect_err("sans mot de passe");
-        let msg = err.to_string();
-        assert!(msg.contains(HASH_VAR) && msg.contains(PASSWORD_VAR));
-        assert!(msg.contains("hash-password"));
+    fn concurrent_first_launch_keeps_the_first_stored_hash() {
+        let (_d, db) = temp_db();
+        assert_eq!(store_generated(&db, "premier").expect("1"), "premier");
+        assert_eq!(store_generated(&db, "second").expect("2"), "premier");
+    }
+
+    fn generated(user: &[(&str, &str)]) -> Credentials {
+        let (c, _) = creds(user).expect("démarre");
+        assert_eq!(c.source(), PasswordSource::Generated);
+        c
+    }
+
+    #[test]
+    fn user_defaults_to_cuisine_when_absent_or_blank() {
+        let hash = hash_of("secret");
+        for vars in [
+            vec![(HASH_VAR, hash.as_str())],
+            vec![(USER_VAR, "  "), (HASH_VAR, hash.as_str())],
+        ] {
+            let (c, _) = creds(&vars).expect("démarre");
+            assert!(c.verify(DEFAULT_USER, "secret"));
+            assert_eq!(DEFAULT_USER, "cuisine");
+        }
+        let (c, _) = creds(&[(USER_VAR, " marie "), (HASH_VAR, &hash)]).expect("démarre");
+        assert!(c.verify("marie", "secret") && !c.verify("cuisine", "secret"));
+    }
+
+    #[test]
+    fn first_launch_generates_and_stores_only_the_hash() {
+        let (_dir, db) = temp_db();
+        let mut c = generated(&[]);
+        let password = c.resolve_generated(&db).expect("résolu").expect("généré");
+        assert_eq!(password.chars().count(), 20);
+        assert!(
+            password
+                .bytes()
+                .all(|b| GENERATED_ALPHABET.contains(&b) && !b"0Oo1lI".contains(&b))
+        );
+        assert!(c.verify("cuisine", &password));
+        let stored: Vec<u8> = db
+            .with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT value FROM auth_meta WHERE key = 'generated_password_hash'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .expect("stocké");
+        let stored = String::from_utf8(stored).expect("utf8");
+        assert!(stored.starts_with("$argon2id$") && !stored.contains(&*password));
+    }
+
+    #[test]
+    fn second_launch_reuses_the_hash_and_shows_nothing() {
+        let (_dir, db) = temp_db();
+        let mut first = generated(&[]);
+        let password = first.resolve_generated(&db).expect("1").expect("généré");
+        let mut second = generated(&[]);
+        assert!(second.resolve_generated(&db).expect("2").is_none());
+        assert!(second.verify("cuisine", &password));
+        assert_eq!(first.fingerprint(), second.fingerprint());
+    }
+
+    #[test]
+    fn provided_variables_generate_and_store_nothing() {
+        let (_dir, db) = temp_db();
+        let hash = hash_of("secret");
+        for vars in [
+            vec![(HASH_VAR, hash.as_str())],
+            vec![(PASSWORD_VAR, "secret-de-12-ch")],
+        ] {
+            let (mut c, _) = creds(&vars).expect("démarre");
+            assert!(c.resolve_generated(&db).expect("résolu").is_none());
+        }
+        assert!(!clear_generated_password(&db).expect("rien"));
+    }
+
+    #[test]
+    fn clearing_forgets_the_hash_and_a_new_password_follows() {
+        let (_dir, db) = temp_db();
+        let mut first = generated(&[]);
+        let old = first.resolve_generated(&db).expect("1").expect("généré");
+        assert!(clear_generated_password(&db).expect("effacé"));
+        assert!(!clear_generated_password(&db).expect("idempotent"));
+        let mut again = generated(&[]);
+        let new = again.resolve_generated(&db).expect("2").expect("nouveau");
+        assert_ne!(*old, *new);
+        assert_ne!(first.fingerprint(), again.fingerprint());
+    }
+
+    #[test]
+    fn missing_password_without_a_database_cannot_log_anyone_in() {
+        let c = generated(&[(USER_VAR, "marie")]);
+        assert!(!c.verify("marie", ""));
     }
 
     #[test]

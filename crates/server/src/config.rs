@@ -48,9 +48,7 @@ impl Config {
     /// Si une variable est présente mais invalide.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let addr = addr_from_lookup(&lookup)?;
-        let db_path = lookup(DB_VAR)
-            .filter(|v| !v.trim().is_empty())
-            .map_or_else(|| PathBuf::from(DEFAULT_DB), PathBuf::from);
+        let db_path = db_path_from_lookup(&lookup);
         let (credentials, mut warnings) = Credentials::from_lookup(&lookup)?;
         let trusted_proxy =
             if let Some(raw) = lookup(TRUSTED_PROXY_VAR).filter(|v| !v.trim().is_empty()) {
@@ -87,12 +85,25 @@ impl Config {
         addr_from_lookup(&|key| std::env::var(key).ok()).map(probe_target)
     }
 
+    /// Fichier de la base, lu seul dans l'environnement : `reset-password` ne doit pas exiger
+    /// le compte.
+    #[must_use]
+    pub fn db_path_from_env() -> PathBuf {
+        db_path_from_lookup(&|key| std::env::var(key).ok())
+    }
+
     /// Adresse à sonder depuis le conteneur : une écoute sur toutes les interfaces se joint
     /// en local.
     #[must_use]
     pub fn probe_addr(&self) -> SocketAddr {
         probe_target(self.addr)
     }
+}
+
+fn db_path_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    lookup(DB_VAR)
+        .filter(|v| !v.trim().is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_DB), PathBuf::from)
 }
 
 fn addr_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<SocketAddr> {
@@ -117,6 +128,7 @@ fn probe_target(addr: SocketAddr) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::PasswordSource;
 
     fn config(vars: &[(&str, &str)]) -> Result<Config> {
         Config::from_lookup(|key| {
@@ -139,9 +151,9 @@ mod tests {
     }
 
     #[test]
-    fn config_refuses_to_start_without_account() {
-        let err = Config::from_lookup(|_| None).expect_err("sans compte");
-        assert!(err.to_string().contains("CUISINEHUB_USER"));
+    fn config_starts_without_any_account_variable() {
+        let c = Config::from_lookup(|_| None).expect("mode généré");
+        assert_eq!(c.credentials.source(), PasswordSource::Generated);
     }
 
     #[test]

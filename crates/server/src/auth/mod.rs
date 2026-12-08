@@ -12,8 +12,8 @@ mod sessions;
 
 pub use client::{ClientInfo, TrustedProxy, client_info, may_log_in, safe_next, same_origin};
 pub use credentials::{
-    Credentials, HASH_VAR, MIN_PASSWORD_CHARS, PASSWORD_VAR, PasswordSource, USER_VAR,
-    check_password_length, hash_password,
+    Credentials, DEFAULT_USER, HASH_VAR, MIN_PASSWORD_CHARS, PASSWORD_VAR, PasswordSource,
+    USER_VAR, check_password_length, clear_generated_password, hash_password,
 };
 pub use known_clients::load_known_clients;
 pub use limiter::{

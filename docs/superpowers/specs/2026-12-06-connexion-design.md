@@ -62,13 +62,13 @@ kiosque, allumé en permanence) et deux téléphones Android.
 
 | Variable | Rôle |
 |---|---|
-| `CUISINEHUB_USER` | identifiant (obligatoire) |
+| `CUISINEHUB_USER` | identifiant (défaut `cuisine`) |
 | `CUISINEHUB_PASSWORD_HASH` | empreinte argon2id au format PHC (`$argon2id$v=19$…`) |
 | `CUISINEHUB_PASSWORD` | mot de passe en clair, accepté seulement si l'empreinte est absente |
 
 Règles au démarrage :
-- `USER` absent ou vide, ou **ni** `PASSWORD_HASH` **ni** `PASSWORD` → **le serveur refuse de démarrer**, avec un
-  message qui dit quelles variables poser (et comment générer l'empreinte).
+- `USER` absent ou vide → identifiant `cuisine`. **Ni** `PASSWORD_HASH` **ni** `PASSWORD` → mot de passe généré
+  (voir « Mot de passe généré » ci-dessous) ; le serveur ne refuse plus de démarrer.
 - `PASSWORD_HASH` présent mais illisible (pas un PHC argon2 valide) → refus de démarrer. Jamais de repli silencieux
   sur `PASSWORD`.
 - Les deux présents → l'empreinte gagne, avertissement « `CUISINEHUB_PASSWORD` ignoré, retire-le ».
@@ -78,6 +78,14 @@ Règles au démarrage :
   utilise `CUISINEHUB_PASSWORD_HASH` ».
 - `/health` reste sans authentification (sonde Docker et RP) et ne renvoie pas la version (elle figure dans le journal
   de démarrage).
+
+#### Mot de passe généré
+
+Sans empreinte ni mot de passe en clair, le serveur génère au premier lancement 20 caractères aléatoires (alphabet sans
+`0 O o 1 l I`), ne stocke que leur empreinte argon2id (`auth_meta`, clé `generated_password_hash`) et affiche le mot de
+passe une seule fois dans le journal. Les lancements suivants réutilisent l'empreinte (l'empreinte des identifiants, donc
+les sessions, survit au redémarrage). La sous-commande `reset-password` efface cette clé : le lancement suivant en génère
+un nouveau et déconnecte tout le monde. Compromis : la ligne reste lisible dans le journal du conteneur.
 
 ### 5.2 Générer l'empreinte
 

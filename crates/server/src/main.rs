@@ -1,12 +1,16 @@
 //! Point d'entrée : `cuisinehub-server` lance le serveur, `cuisinehub-server healthcheck`
 //! sonde un serveur déjà lancé (code de sortie 0 = en bonne santé), `cuisinehub-server
-//! hash-password` produit l'empreinte argon2 du mot de passe.
+//! hash-password` produit l'empreinte argon2 du mot de passe, `cuisinehub-server reset-password`
+//! efface le mot de passe généré (un nouveau sortira au prochain lancement).
 
 use std::io::IsTerminal;
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail};
-use cuisinehub_server::auth::{check_password_length, hash_password, prepare_sessions, unix_now};
+use cuisinehub_server::auth::{
+    PasswordSource, check_password_length, clear_generated_password, hash_password,
+    prepare_sessions, unix_now,
+};
 use cuisinehub_server::{Config, Database, app, probe};
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
@@ -18,9 +22,10 @@ async fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("healthcheck") => return probe(Config::probe_addr_from_env()?),
         Some("hash-password") => return print_password_hash(),
+        Some("reset-password") => return reset_generated_password(),
         _ => {}
     }
-    let config = Config::from_env()?;
+    let mut config = Config::from_env()?;
 
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
@@ -32,6 +37,17 @@ async fn main() -> Result<()> {
         tracing::warn!("{warning}");
     }
     let db = Database::open(&config.db_path)?;
+    // Avant `prepare_sessions` : l'empreinte des identifiants doit déjà contenir celle du mot de passe généré.
+    let user = config.credentials.user().to_owned();
+    if let Some(password) = config.credentials.resolve_generated(&db)? {
+        tracing::warn!(
+            "aucun mot de passe fourni : identifiant « {user} », mot de passe généré « {} » \
+             (affiché une seule fois ; pose CUISINEHUB_PASSWORD_HASH ou lance reset-password pour en changer)",
+            &*password
+        );
+    } else if config.credentials.source() == PasswordSource::Generated {
+        tracing::info!("mot de passe généré au premier lancement en usage");
+    }
     // Avant d'écouter : un changement de compte déconnecte tout le monde, les expirées partent.
     let (reset, purged) = prepare_sessions(&db, config.credentials.fingerprint(), unix_now())?;
     if reset {
@@ -58,6 +74,19 @@ async fn main() -> Result<()> {
     .await
     .context("serveur HTTP")?;
     tracing::info!("CuisineHub arrêté");
+    Ok(())
+}
+
+/// Efface le mot de passe généré : le prochain lancement en produit un nouveau.
+fn reset_generated_password() -> Result<()> {
+    let db = Database::open(&Config::db_path_from_env())?;
+    if clear_generated_password(&db)? {
+        println!(
+            "mot de passe généré effacé : redémarre CuisineHub pour en obtenir un nouveau (tous les appareils seront déconnectés)"
+        );
+    } else {
+        println!("aucun mot de passe généré à effacer");
+    }
     Ok(())
 }
 
