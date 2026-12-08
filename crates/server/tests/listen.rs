@@ -83,3 +83,26 @@ async fn shutdown_returns_with_an_idle_connection_open() {
         .expect("l'arrêt n'attend pas une connexion inactive")
         .expect("tâche du serveur");
 }
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_does_not_wait_forever_for_a_busy_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("écoute");
+    let addr = listener.local_addr().expect("adresse");
+    let router = Router::new().route("/", get(std::future::pending::<&'static str>));
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(serve(listener, router, async {
+        let _ = stopped.await;
+    }));
+    let mut busy = TcpStream::connect(addr).await.expect("connexion");
+    busy.write_all(b"GET / HTTP/1.1\r\nHost: hub\r\n\r\n")
+        .await
+        .expect("écriture");
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    stop.send(()).expect("arrêt");
+    tokio::time::timeout(Duration::from_secs(60), server)
+        .await
+        .expect("l'arrêt est borné")
+        .expect("tâche du serveur");
+}

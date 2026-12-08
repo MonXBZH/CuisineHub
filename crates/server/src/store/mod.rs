@@ -32,6 +32,9 @@ pub enum StoreError {
     /// Erreur de la base.
     #[error("base de données : {0}")]
     Db(#[from] rusqlite::Error),
+    /// Le hasard système (identifiants) ne répond pas.
+    #[error("hasard système indisponible : {0}")]
+    Random(getrandom::Error),
 }
 
 /// Vrai si `err` est la violation de contrainte SQLite `code` (code étendu, ex.

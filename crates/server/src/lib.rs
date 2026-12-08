@@ -18,12 +18,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::FromRef;
+use axum::extract::{FromRef, Request};
 use axum::http::StatusCode;
+use axum::middleware::{Next, from_fn, map_response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tokio::sync::watch;
 use tower::limit::GlobalConcurrencyLimitLayer;
-use tower_http::timeout::TimeoutLayer;
 
 pub use auth::AuthState;
 pub use config::{ADDR_VAR, Config, DB_VAR};
@@ -78,25 +79,45 @@ pub fn app(db: Database, config: &Config) -> Router {
 /// Comme [`app`] ; quand `stop` passe à `true` (arrêt du serveur), les flux temps réel se
 /// ferment pour que l'arrêt progressif n'attende pas les écrans connectés.
 pub fn app_until(db: Database, config: &Config, stop: watch::Receiver<bool>) -> Router {
+    let state = state(db, config, stop);
+    // `/health` hors de la limite : la sonde Docker répond même quand le hub est saturé.
+    let limited = auth::routes(&state).layer(GlobalConcurrencyLimitLayer::new(CONCURRENT_REQUESTS));
+    Router::new()
+        .route("/health", get(health::health))
+        .merge(limited)
+        .with_state(state)
+        .layer(from_fn(time_limit))
+        // Au plus haut : même une réponse de délai dépassé porte les en-têtes de sécurité.
+        .layer(map_response(auth::security_headers))
+}
+
+/// Abandonne une requête après [`REQUEST_TIMEOUT`] : 503, en JSON sur `/api`.
+async fn time_limit(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let is_api = path == "/api" || path.starts_with("/api/");
+    if let Ok(response) = tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+        return response;
+    }
+    tracing::warn!("requête abandonnée : délai dépassé");
+    if is_api {
+        api::unavailable()
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    }
+}
+
+/// État partagé initial.
+pub(crate) fn state(db: Database, config: &Config, stop: watch::Receiver<bool>) -> AppState {
     // Liste illisible : on repart vide, ce qui reste le choix prudent (moins d'exemptions).
     let known = auth::load_known_clients(&db, auth::unix_now()).unwrap_or_else(|err| {
         tracing::warn!(error = %err, "clients connus illisibles : liste vide");
         Vec::new()
     });
-    let state = AppState {
+    AppState {
         db,
         auth: Arc::new(AuthState::new(config, known)),
         web_dir: config.web_dir.as_deref().map(Arc::from),
         household: config.household.clone(),
         events: api::Events::new(stop),
-    };
-    Router::new()
-        .route("/health", get(health::health))
-        .merge(auth::routes(&state))
-        .with_state(state)
-        .layer(GlobalConcurrencyLimitLayer::new(CONCURRENT_REQUESTS))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::SERVICE_UNAVAILABLE,
-            REQUEST_TIMEOUT,
-        ))
+    }
 }

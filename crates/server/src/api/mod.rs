@@ -46,6 +46,11 @@ pub(crate) fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
 }
 
+/// Réponse 503 de l'API (`{ "error": … }`), pour une requête abandonnée.
+pub(crate) fn unavailable() -> axum::response::Response {
+    axum::response::IntoResponse::into_response(ApiError::Unavailable)
+}
+
 /// Lecture hors du runtime.
 async fn read<T: Send + 'static>(
     state: &AppState,
@@ -55,23 +60,24 @@ async fn read<T: Send + 'static>(
 }
 
 /// Écriture hors du runtime, dans une seule transaction `BEGIN IMMEDIATE` ; `topics` sont
-/// publiés une fois la transaction validée, jamais après un échec.
+/// publiés dès la validation, dans la tâche bloquante : même si le client abandonne (délai
+/// dépassé), une écriture validée est annoncée ; un échec n'annonce rien.
 async fn write<T: Send + 'static>(
     state: &AppState,
-    topics: &[Topic],
+    topics: &'static [Topic],
     f: impl FnOnce(&Transaction<'_>) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let value = blocking(state, move |conn| {
+    let events = state.events.clone();
+    blocking(state, move |conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = f(&tx)?;
         tx.commit()?;
+        for topic in topics {
+            events.publish(*topic);
+        }
         Ok(value)
     })
-    .await?;
-    for topic in topics {
-        state.events.publish(*topic);
-    }
-    Ok(value)
+    .await
 }
 
 async fn blocking<T: Send + 'static>(
@@ -106,4 +112,56 @@ fn now() -> DateTime<Utc> {
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or(0);
     DateTime::from_timestamp_millis(millis).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::sync::watch;
+
+    use super::*;
+    use crate::{Config, Database};
+
+    #[tokio::test]
+    async fn a_committed_write_publishes_even_if_its_caller_gives_up() {
+        let dir = tempfile::tempdir().expect("dossier");
+        let db = Database::open(&dir.path().join("cuisinehub.db")).expect("base");
+        let config = Config::from_lookup(|key| match key {
+            "CUISINEHUB_USER" => Some("marie".to_owned()),
+            "CUISINEHUB_PASSWORD" => Some("un-mot-de-passe-long".to_owned()),
+            _ => None,
+        })
+        .expect("configuration");
+        let state = crate::state(db.clone(), &config, watch::channel(false).1);
+        let mut changes = state.events.subscribe();
+
+        // La base est occupée : l'écriture attend dans sa tâche bloquante.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (held, is_held) = std::sync::mpsc::channel::<()>();
+        let blocker = std::thread::spawn(move || {
+            db.with_conn(|_| {
+                held.send(()).expect("signal");
+                let _ = wait.recv();
+                Ok(())
+            })
+        });
+        is_held.recv().expect("base verrouillée");
+        let writer = tokio::spawn({
+            let state = state.clone();
+            async move { write(&state, &[Topic::Stock], |_| Ok(())).await }
+        });
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        // Le client abandonne (délai dépassé) ; la tâche bloquante, elle, va jusqu'au bout.
+        writer.abort();
+        drop(release);
+        blocker.join().expect("fil").expect("verrou");
+        let heard = tokio::time::timeout(Duration::from_secs(5), changes.recv()).await;
+        assert!(
+            matches!(heard, Ok(Ok(Topic::Stock))),
+            "l'écriture validée doit être annoncée : {heard:?}"
+        );
+    }
 }

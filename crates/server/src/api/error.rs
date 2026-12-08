@@ -2,8 +2,9 @@
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequest, Request};
+use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use cuisine_api::ErrorBody;
 use cuisine_core::AmountError;
@@ -52,6 +53,10 @@ impl From<StoreError> for ApiError {
                 tracing::error!(error = %err, "base de données");
                 Self::Unavailable
             }
+            StoreError::Random(err) => {
+                tracing::error!(error = %err, "hasard système indisponible");
+                Self::Unavailable
+            }
         }
     }
 }
@@ -62,8 +67,20 @@ impl From<rusqlite::Error> for ApiError {
     }
 }
 
+/// Caractères de la saisie repris au plus dans un message d'erreur.
+const ECHO_MAX_CHARS: usize = 10;
+
 impl From<AmountError> for ApiError {
     fn from(err: AmountError) -> Self {
+        let err = match err {
+            // La réponse ne renvoie qu'un début de saisie, jamais un texte arbitraire entier.
+            AmountError::UnknownUnit(unit) if unit.chars().count() > ECHO_MAX_CHARS => {
+                let mut start: String = unit.chars().take(ECHO_MAX_CHARS).collect();
+                start.push('…');
+                AmountError::UnknownUnit(start)
+            }
+            other => other,
+        };
         Self::Invalid(err.to_string())
     }
 }
@@ -82,6 +99,34 @@ impl IntoResponse for ApiError {
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, body(UNAVAILABLE)),
         };
         (status, Json(body)).into_response()
+    }
+}
+
+/// Requête (`?…`) dont le refus est une [`ApiError`] au format JSON.
+pub(crate) struct ApiQuery<T>(pub(crate) T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for ApiQuery<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Query::<T>::from_request_parts(parts, state)
+            .await
+            .map(|Query(value)| Self(value))
+            .map_err(|rejection| ApiError::Rejected(rejection.status()))
+    }
+}
+
+/// Paramètres de chemin dont le refus est une [`ApiError`] au format JSON.
+pub(crate) struct ApiPath<T>(pub(crate) T);
+
+impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for ApiPath<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Path::<T>::from_request_parts(parts, state)
+            .await
+            .map(|Path(value)| Self(value))
+            .map_err(|rejection| ApiError::Rejected(rejection.status()))
     }
 }
 

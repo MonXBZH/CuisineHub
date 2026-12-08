@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use cuisine_api::Topic;
@@ -15,7 +16,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Semaphore, broadcast, watch};
 
 use super::error::ApiError;
-use crate::AppState;
+use crate::auth::{SessionToken, session_token, unix_now, validate};
+use crate::{AppState, Database};
 
 /// Flux ouverts en même temps, au plus (au-delà : 503).
 const STREAMS_MAX: usize = 16;
@@ -55,25 +57,64 @@ impl Events {
         // Erreur = aucun abonné : rien à faire.
         let _ = self.sender.send(topic);
     }
+
+    /// Nouvel abonné aux changements.
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Topic> {
+        self.sender.subscribe()
+    }
 }
 
-/// Flux SSE des changements, jusqu'à la déconnexion ou l'arrêt du serveur.
-pub(crate) async fn stream(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+/// Se termine quand la session du flux n'est plus valable (déconnexion, expiration) ou ne peut
+/// plus être vérifiée : contrôle toutes les [`KEEP_ALIVE`].
+async fn session_lost(db: Database, token: Option<SessionToken>) {
+    // `require_session` a laissé passer : le jeton est là ; sans lui, fermé par prudence.
+    let Some(token) = token else { return };
+    loop {
+        tokio::time::sleep(KEEP_ALIVE).await;
+        let (db, token) = (db.clone(), token.clone());
+        let checked = tokio::task::spawn_blocking(move || validate(&db, &token, unix_now())).await;
+        match checked {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => return,
+            Ok(Err(err)) => {
+                tracing::error!(error = %err, "vérification de session du flux impossible");
+                return;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "vérification de session du flux interrompue");
+                return;
+            }
+        }
+    }
+}
+
+/// Flux SSE des changements, jusqu'à la déconnexion, la fin de la session ou l'arrêt du serveur.
+pub(crate) async fn stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
     let events = state.events;
     let Ok(permit) = Arc::clone(&events.streams).try_acquire_owned() else {
         tracing::warn!("flux temps réel refusé : {STREAMS_MAX} déjà ouverts");
         return Err(ApiError::Unavailable);
     };
-    let mut stop = events.stop;
+    let mut stop = events.stop.clone();
     let stopped = async move {
         // Expéditeur disparu (application sans arrêt piloté) : le flux ne s'arrête jamais ainsi.
         if stop.wait_for(|stop| *stop).await.is_err() {
             std::future::pending::<()>().await;
         }
     };
+    let session_lost = session_lost(state.db, session_token(&headers));
+    let end = async move {
+        tokio::select! {
+            () = stopped => {}
+            () = session_lost => {}
+        }
+    };
     // Le permis voyage avec le récepteur : il est rendu quand le flux disparaît.
     let changes = stream::unfold(
-        (events.sender.subscribe(), permit),
+        (events.subscribe(), permit),
         |(mut receiver, permit)| async move {
             let topics = match receiver.recv().await {
                 Ok(topic) => vec![topic],
@@ -88,7 +129,7 @@ pub(crate) async fn stream(State(state): State<AppState>) -> Result<impl IntoRes
             Ok::<_, Infallible>(Event::default().event("changed").data(topic.as_str()))
         }))
     })
-    .take_until(stopped);
+    .take_until(end);
     Ok((
         // nginx (NPM Plus) retiendrait les événements dans son tampon.
         [("x-accel-buffering", "no")],

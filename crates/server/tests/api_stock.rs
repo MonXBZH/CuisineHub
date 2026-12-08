@@ -594,3 +594,165 @@ async fn unknown_api_route_is_a_json_404() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"], "Requête illisible.");
 }
+
+/// Verrouille la base depuis un autre fil, jusqu'à ce que le `Sender` rendu soit lâché.
+fn hold_db(db: &cuisinehub_server::Database) -> std::sync::mpsc::Sender<()> {
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let (held, is_held) = std::sync::mpsc::channel::<()>();
+    let db = db.clone();
+    std::thread::spawn(move || {
+        db.with_conn(|_| {
+            held.send(()).expect("signal");
+            let _ = wait.recv();
+            Ok(())
+        })
+    });
+    is_held.recv().expect("base verrouillée");
+    release
+}
+
+/// Envoie `request` pendant que la base est bloquée et avance l'horloge (arrêtée) de 11 s.
+async fn send_past_the_timeout(hub: &Hub, request: Request<Body>) -> Response<Body> {
+    use axum::extract::connect_info::MockConnectInfo;
+    use tower::ServiceExt;
+    let release = hold_db(&hub.db);
+    let router = hub
+        .router
+        .clone()
+        .layer(MockConnectInfo(common::peer(PROXY_PEER)));
+    let pending = tokio::spawn(router.oneshot(request));
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let response = pending.await.expect("tâche").expect("réponse");
+    drop(release);
+    response
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_request_keeps_security_headers_and_json_on_the_api() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let response = send_past_the_timeout(&hub, api("GET", "/api/stock", &cookie, None)).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        response
+            .headers()
+            .contains_key(header::CONTENT_SECURITY_POLICY)
+    );
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body: Value = serde_json::from_str(&text(response).await).expect("JSON");
+    assert!(body["error"].is_string(), "{body}");
+
+    let page = send_past_the_timeout(&hub, api("GET", "/", &cookie, None)).await;
+    assert_eq!(page.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(page.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_ends_when_its_session_is_revoked() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let mut stream = hub
+        .send(PROXY_PEER, api("GET", "/api/events", &cookie, None))
+        .await;
+    let logout = hub
+        .send(PROXY_PEER, api("POST", "/logout", &cookie, None))
+        .await;
+    assert_eq!(logout.status(), StatusCode::SEE_OTHER);
+    let end = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(frame) = stream.body_mut().frame().await {
+            frame.expect("trame");
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "le flux doit se fermer avec sa session");
+}
+
+#[tokio::test]
+async fn unknown_unit_is_not_echoed_in_full() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let rice = create(&hub, &cookie, "Riz", "g").await;
+    let (status, body) = add(
+        &hub,
+        &cookie,
+        &rice,
+        "2 abcdefghijklmnopqrstuvwxyz",
+        "report",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let message = body["error"].as_str().expect("message");
+    assert!(message.contains("abcdefghij…"), "{message}");
+    assert!(!message.contains("abcdefghijk"), "{message}");
+}
+
+#[tokio::test]
+async fn unknown_fields_are_refused() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let (status, body) = call(
+        &hub,
+        &cookie,
+        "POST",
+        "/api/products",
+        Some(json!({ "name": "Riz", "unit": "g", "aisle": "Épicerie", "minimun": "1 kg" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].is_string(), "{body}");
+    let rice = create(&hub, &cookie, "Riz", "g").await;
+    for (method, uri, request) in [
+        (
+            "PATCH",
+            format!("/api/products/{rice}"),
+            json!({ "nom": "Riz rond" }),
+        ),
+        (
+            "POST",
+            "/api/stock/add".to_owned(),
+            json!({ "product": rice, "amount": "1 kg", "on_duplicate_card": "report", "x": 1 }),
+        ),
+        (
+            "POST",
+            format!("/api/stock/{rice}/step"),
+            json!({ "direction": "up", "x": 1 }),
+        ),
+        (
+            "PUT",
+            format!("/api/stock/{rice}"),
+            json!({ "amount": "1 kg", "x": 1 }),
+        ),
+        (
+            "PUT",
+            format!("/api/stock/{rice}/expiry"),
+            json!({ "date": null, "x": 1 }),
+        ),
+    ] {
+        let (status, body) = call(&hub, &cookie, method, &uri, Some(request)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{method} {uri}");
+        assert!(body["error"].is_string(), "{body}");
+    }
+    assert_eq!(qty_text(&hub, &cookie, &rice).await, "0 g");
+}
+
+#[tokio::test]
+async fn bad_query_or_path_is_answered_in_json() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let (status, body) = call(&hub, &cookie, "GET", "/api/cards?limit=abc", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].is_string(), "{body}");
+    let (status, body) = call(
+        &hub,
+        &cookie,
+        "PUT",
+        "/api/stock/%FF",
+        Some(json!({ "amount": "1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].is_string(), "{body}");
+}

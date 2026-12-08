@@ -77,6 +77,7 @@ pub struct ProductView {
 
 /// `POST /api/products`. Quantités en texte ; absentes : défauts de l'unité.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewProduct {
     /// Nom (1 à 80 caractères).
     pub name: String,
@@ -103,6 +104,7 @@ pub struct NewProduct {
 
 /// `PATCH /api/products/{id}` : champ absent = inchangé ; `null` = retiré (champs facultatifs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProductPatch {
     /// Nouveau nom.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,6 +201,7 @@ pub enum OnDuplicateCard {
 
 /// `POST /api/stock/add`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AddStock {
     /// Produit.
     pub product: ProductId,
@@ -210,6 +213,7 @@ pub struct AddStock {
 
 /// `POST /api/stock/{product}/step` et `POST /api/cards/{id}/step`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepRequest {
     /// `up` ou `down`.
     pub direction: StepDirection,
@@ -217,6 +221,7 @@ pub struct StepRequest {
 
 /// `PUT /api/stock/{product}` : nouvelle quantité (« 0 » pour épuisé).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetStock {
     /// Quantité saisie.
     pub amount: String,
@@ -224,6 +229,7 @@ pub struct SetStock {
 
 /// `PUT /api/stock/{product}/expiry`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetExpiry {
     /// Péremption, ou `null` pour l'effacer.
     pub date: Option<NaiveDate>,

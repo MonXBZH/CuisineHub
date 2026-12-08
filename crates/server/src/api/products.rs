@@ -1,13 +1,13 @@
 //! Produits : liste, création, modification.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use cuisine_api::{NewProduct, ProductPatch, ProductView, Topic};
 use cuisine_core::{Catalog, ProductId, Qty, Unit, amount_for, normalize};
 use rusqlite::Connection;
 
-use super::error::{ApiError, ApiJson};
+use super::error::{ApiError, ApiJson, ApiPath};
 use super::{read, write};
 use crate::AppState;
 use crate::store::products;
@@ -63,7 +63,7 @@ pub(super) async fn create(
 /// `PATCH /api/products/{id}` : champ absent = inchangé, `null` = retiré.
 pub(super) async fn update(
     State(state): State<AppState>,
-    Path(id): Path<ProductId>,
+    ApiPath(id): ApiPath<ProductId>,
     ApiJson(patch): ApiJson<ProductPatch>,
 ) -> Result<Json<ProductView>, ApiError> {
     write(&state, &PRODUCT_TOPICS, move |tx| {

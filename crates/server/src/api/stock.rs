@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use cuisine_api::{
     AddStock, AisleView, ErrorBody, OnDuplicateCard, SetExpiry, SetStock, StepRequest, StockItem,
     StockView, Topic,
@@ -15,7 +15,7 @@ use cuisine_core::{
 use rusqlite::Connection;
 
 use super::cards::card_view;
-use super::error::{ApiError, ApiJson, body};
+use super::error::{ApiError, ApiJson, ApiPath, body};
 use super::{now, read, today, write};
 use crate::AppState;
 use crate::store::{cards, products, stock};
@@ -83,7 +83,7 @@ pub(super) async fn add(
 /// `POST /api/stock/{product}/step` : écart d'un pas du produit (`up` ajoute, `down` retire).
 pub(super) async fn step(
     State(state): State<AppState>,
-    Path(product): Path<ProductId>,
+    ApiPath(product): ApiPath<ProductId>,
     ApiJson(request): ApiJson<StepRequest>,
 ) -> Result<Json<StockItem>, ApiError> {
     let today = today(&state);
@@ -105,7 +105,7 @@ pub(super) async fn step(
 /// `PUT /api/stock/{product}` : fixe la quantité (« 0 » : épuisé).
 pub(super) async fn set(
     State(state): State<AppState>,
-    Path(product): Path<ProductId>,
+    ApiPath(product): ApiPath<ProductId>,
     ApiJson(request): ApiJson<SetStock>,
 ) -> Result<Json<StockItem>, ApiError> {
     let today = today(&state);
@@ -127,7 +127,7 @@ pub(super) async fn set(
 /// `PUT /api/stock/{product}/expiry` : fixe ou efface la péremption.
 pub(super) async fn expiry(
     State(state): State<AppState>,
-    Path(product): Path<ProductId>,
+    ApiPath(product): ApiPath<ProductId>,
     ApiJson(request): ApiJson<SetExpiry>,
 ) -> Result<Json<StockItem>, ApiError> {
     write(&state, &[Topic::Stock], move |tx| {

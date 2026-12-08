@@ -289,8 +289,7 @@ fn duplicate_or(conn: &Connection, key: &str, err: rusqlite::Error) -> StoreErro
 fn free_id(conn: &Connection) -> Result<ProductId, StoreError> {
     for _ in 0..ID_ATTEMPTS {
         let mut bytes = [0_u8; 4];
-        getrandom::fill(&mut bytes)
-            .map_err(|e| StoreError::Invalid(format!("Hasard système indisponible : {e}")))?;
+        getrandom::fill(&mut bytes).map_err(StoreError::Random)?;
         let id = ProductId::new(format!("p-{:08x}", u32::from_be_bytes(bytes)));
         let taken: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM products WHERE id = ?1)",

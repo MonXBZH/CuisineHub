@@ -20,7 +20,11 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pause après un échec d'acceptation (plus de descripteurs…), pour ne pas tourner à vide.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 
-/// Sert `router` sur `listener` jusqu'à `shutdown`, puis attend la fin des requêtes en cours.
+/// Attente maximale des requêtes en cours à l'arrêt (le délai par requête est de 10 s).
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// Sert `router` sur `listener` jusqu'à `shutdown`, puis attend la fin des requêtes en cours
+/// (au plus [`SHUTDOWN_GRACE`]).
 /// Chaque requête porte `ConnectInfo<SocketAddr>` (adresse du pair).
 pub async fn serve(listener: TcpListener, router: Router, shutdown: impl Future<Output = ()>) {
     // HTTP/1 seul, comme `axum::serve` par défaut : le proxy (NPM Plus) parle HTTP/1.1 au hub.
@@ -36,8 +40,10 @@ pub async fn serve(listener: TcpListener, router: Router, shutdown: impl Future<
                 Ok(connection) => connection,
                 Err(err) => {
                     tracing::warn!(error = %err, "connexion non acceptée");
-                    tokio::time::sleep(ACCEPT_RETRY).await;
-                    continue;
+                    tokio::select! {
+                        () = tokio::time::sleep(ACCEPT_RETRY) => continue,
+                        () = &mut shutdown => break,
+                    }
                 }
             },
             () = &mut shutdown => break,
@@ -56,5 +62,10 @@ pub async fn serve(listener: TcpListener, router: Router, shutdown: impl Future<
         });
     }
     drop(listener);
-    graceful.shutdown().await;
+    if tokio::time::timeout(SHUTDOWN_GRACE, graceful.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("requêtes encore en cours après {SHUTDOWN_GRACE:?} : arrêt quand même");
+    }
 }

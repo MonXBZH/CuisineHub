@@ -9,7 +9,7 @@ use axum::Form;
 use axum::Router;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::middleware::{Next, from_fn, from_fn_with_state, map_response};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
@@ -74,7 +74,6 @@ pub fn routes(state: &AppState) -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT)),
         )
         .merge(protected)
-        .layer(map_response(security_headers))
 }
 
 /// Fichiers de l'écran en repli des routes de `router` (404 sans dossier).
@@ -93,7 +92,8 @@ fn with_screen_files<S: Clone + Send + Sync + 'static>(
     }
 }
 
-async fn security_headers(mut response: Response) -> Response {
+/// En-têtes de sécurité de toute réponse (posés au plus haut de l'application, voir `app_until`).
+pub(crate) async fn security_headers(mut response: Response) -> Response {
     let h = response.headers_mut();
     // Seuls les fichiers à empreinte posent leur propre cache (voir `long_cache_for_hashed`).
     h.entry(header::CACHE_CONTROL)

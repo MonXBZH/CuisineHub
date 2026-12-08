@@ -1,12 +1,12 @@
 //! Cartes rapides : liste, utilisation (ajout au stock), −/+ (la carte seule).
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use cuisine_api::{CardView, StepRequest, StockItem, Topic};
 use cuisine_core::{CardId, Catalog, QuickCard};
 use serde::Deserialize;
 
-use super::error::{ApiError, ApiJson};
+use super::error::{ApiError, ApiJson, ApiPath, ApiQuery};
 use super::stock::current_item;
 use super::{now, read, today, write};
 use crate::AppState;
@@ -21,7 +21,7 @@ pub(super) struct ListQuery {
 /// `GET /api/cards[?limit=N]`.
 pub(super) async fn list(
     State(state): State<AppState>,
-    Query(query): Query<ListQuery>,
+    ApiQuery(query): ApiQuery<ListQuery>,
 ) -> Result<Json<Vec<CardView>>, ApiError> {
     read(&state, move |conn| {
         let catalog = products::catalog(conn)?;
@@ -40,7 +40,7 @@ pub(super) async fn list(
 /// `POST /api/cards/{id}/use` : ajoute la quantité de la carte au stock.
 pub(super) async fn use_card(
     State(state): State<AppState>,
-    Path(id): Path<CardId>,
+    ApiPath(id): ApiPath<CardId>,
 ) -> Result<Json<StockItem>, ApiError> {
     let today = today(&state);
     write(&state, &[Topic::Stock, Topic::Cards], move |tx| {
@@ -59,7 +59,7 @@ pub(super) async fn use_card(
 /// `POST /api/cards/{id}/step` : change la quantité de la carte d'un pas.
 pub(super) async fn step(
     State(state): State<AppState>,
-    Path(id): Path<CardId>,
+    ApiPath(id): ApiPath<CardId>,
     ApiJson(request): ApiJson<StepRequest>,
 ) -> Result<Json<CardView>, ApiError> {
     write(&state, &[Topic::Cards], move |tx| {
