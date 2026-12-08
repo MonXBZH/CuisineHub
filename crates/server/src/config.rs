@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::auth::{Credentials, TrustedProxy};
+use crate::household::{Household, TZ_VAR};
 
 /// Adresse d'écoute (`CUISINEHUB_ADDR`).
 pub const ADDR_VAR: &str = "CUISINEHUB_ADDR";
@@ -35,6 +36,8 @@ pub struct Config {
     pub trusted_proxy: Option<TrustedProxy>,
     /// Fichiers de l'écran (absent : page « Connecté » minimale).
     pub web_dir: Option<PathBuf>,
+    /// Fuseau du foyer (`CUISINEHUB_TZ`) : date du jour des péremptions.
+    pub household: Household,
     /// Avertissements de démarrage à journaliser (ex. mot de passe en clair).
     pub warnings: Vec<String>,
 }
@@ -73,6 +76,7 @@ impl Config {
                 ));
                 None
             };
+        let household = Household::from_env_value(lookup(TZ_VAR).as_deref())?;
         let web_dir = checked_web_dir(
             web_dir_from_lookup(&lookup, Path::is_dir),
             &db_path,
@@ -84,6 +88,7 @@ impl Config {
             credentials,
             trusted_proxy,
             web_dir,
+            household,
             warnings,
         })
     }
@@ -319,6 +324,13 @@ mod tests {
                 c.warnings
             );
         }
+    }
+
+    #[test]
+    fn unknown_time_zone_refuses_to_start() {
+        let err = config(&[(TZ_VAR, "Mars/Olympus")]).expect_err("fuseau inconnu");
+        assert!(format!("{err:#}").contains(TZ_VAR), "{err:#}");
+        config(&[(TZ_VAR, "America/Montreal")]).expect("fuseau connu");
     }
 
     #[test]

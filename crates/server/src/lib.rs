@@ -7,7 +7,9 @@ pub mod auth;
 mod config;
 mod db;
 mod health;
+mod household;
 mod schema;
+pub mod store;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,6 +22,7 @@ pub use auth::AuthState;
 pub use config::{ADDR_VAR, Config, DB_VAR};
 pub use db::Database;
 pub use health::probe;
+pub use household::{Household, TZ_VAR};
 
 /// Version affichée : celle de `git describe` fournie au build de l'image (`CUISINEHUB_VERSION`,
 /// « v1.2.1 » → « 1.2.1 », « v1.2.1-3-gabc1234 » → « 1.2.1-3-gabc1234 »), sinon la version Cargo
