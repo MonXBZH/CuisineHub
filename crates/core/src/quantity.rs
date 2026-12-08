@@ -259,6 +259,10 @@ fn parse_parts(text: &str) -> Result<(Qty, Option<Unit>), AmountError> {
         .parse()
         .map_err(|_| AmountError::InvalidNumber)?;
     let suffix = suffix.trim().to_lowercase();
+    // « 1 000 g », « 1 1/2 » : un chiffre ou une fraction après le nombre n'est pas une unité.
+    if suffix.starts_with(|c: char| c.is_ascii_digit() || c == '/') {
+        return Err(AmountError::InvalidNumber);
+    }
     // (facteur vers l'unité de base, unité)
     let (factor, unit) = match suffix.as_str() {
         "" => (1.0, None),
@@ -344,6 +348,13 @@ mod tests {
         );
         assert_eq!(parse_amount("2000000000 kg"), Err(AmountError::TooLarge));
         assert!(AmountError::Zero.to_string().contains("zéro"));
+    }
+
+    #[test]
+    fn parse_amount_reports_misplaced_digits_as_invalid_number() {
+        assert_eq!(parse_amount("1 000 g"), Err(AmountError::InvalidNumber));
+        assert_eq!(parse_amount("1 1/2"), Err(AmountError::InvalidNumber));
+        assert_eq!(parse_amount("1/2 kg"), Err(AmountError::InvalidNumber));
     }
 
     #[test]

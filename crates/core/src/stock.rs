@@ -147,4 +147,64 @@ mod tests {
         stock.set_expiry(&ProductId::new("absent"), day);
         assert!(stock.get(&ProductId::new("absent")).is_none());
     }
+
+    #[test]
+    fn cook_returns_real_removed_amounts_and_clears_expiry_at_zero() {
+        use crate::ids::RecipeId;
+        use crate::recipe::{Ingredient, Provenance, Recipe, TrackedAmount, Visibility};
+
+        let tracked = |p: &str, n: u64| Ingredient {
+            label: None,
+            tracked: Some(TrackedAmount {
+                product: ProductId::new(p),
+                qty: Qty::units(n),
+            }),
+        };
+        let recipe = Recipe {
+            id: RecipeId::new("r"),
+            title: "R".to_owned(),
+            servings: NonZeroU32::new(2).expect("non nul"),
+            minutes: 10,
+            provenance: Provenance::Own,
+            visibility: Visibility::Private,
+            ingredients: vec![
+                tracked("farine", 500),
+                tracked("lait", 200),
+                tracked("sucre", 50),
+            ],
+            steps: Vec::new(),
+        };
+        let day = NaiveDate::from_ymd_opt(2026, 12, 20);
+        let mut stock = Stock::from_iter([
+            (
+                ProductId::new("farine"),
+                StockEntry {
+                    qty: Qty::units(300),
+                    expires: day,
+                },
+            ),
+            (
+                ProductId::new("lait"),
+                StockEntry {
+                    qty: Qty::units(1000),
+                    expires: day,
+                },
+            ),
+        ]);
+
+        let removed = stock.cook(&recipe, NonZeroU32::new(2).expect("non nul"));
+
+        assert_eq!(
+            removed,
+            [
+                (ProductId::new("farine"), Qty::units(300)),
+                (ProductId::new("lait"), Qty::units(200)),
+            ]
+        );
+        let farine = stock.get(&ProductId::new("farine")).expect("suivi");
+        assert_eq!((farine.qty, farine.expires), (Qty::ZERO, None));
+        let lait = stock.get(&ProductId::new("lait")).expect("suivi");
+        assert_eq!((lait.qty, lait.expires), (Qty::units(800), day));
+        assert!(stock.get(&ProductId::new("sucre")).is_none());
+    }
 }

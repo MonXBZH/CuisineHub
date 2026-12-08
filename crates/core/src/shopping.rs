@@ -9,6 +9,7 @@ use crate::catalog::{AISLES, Catalog};
 use crate::ids::{ProductId, RecipeId};
 use crate::quantity::Qty;
 use crate::stock::Stock;
+use crate::text::normalize;
 
 /// D'où vient un besoin en attente.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +101,7 @@ pub fn shopping_list(
             let buy_qty = pack_times(pack, packs);
             let key = product.map_or((AISLES.len() + 1, id.as_str().to_owned()), |p| {
                 let aisle = AISLES.iter().position(|a| *a == p.category);
-                (aisle.unwrap_or(AISLES.len()), p.name.to_lowercase())
+                (aisle.unwrap_or(AISLES.len()), normalize(&p.name))
             });
             Some((
                 key,
@@ -302,5 +303,68 @@ mod tests {
         assert_eq!(order, ["pomme", "lait", "eponge", "inconnu"]);
         assert_eq!(list[3].packs, 1);
         assert_eq!(list[3].buy_qty, Qty::units(1));
+    }
+
+    #[test]
+    fn recipe_needs_are_summed_before_subtracting_stock() {
+        let list = shopping_list(
+            &stock_of(&[("lait", Qty::units(500))]),
+            &catalog(),
+            &BTreeMap::new(),
+            &[
+                recipe_need("lait", Qty::units(300)),
+                recipe_need("lait", Qty::units(400)),
+            ],
+        );
+        assert_eq!(list[0].to_buy, Qty::units(200));
+    }
+
+    #[test]
+    fn minimum_only_product_below_minimum_gives_entry_and_at_minimum_none() {
+        let low = shopping_list(
+            &stock_of(&[("lait", Qty::units(500))]),
+            &catalog(),
+            &minimum_lait(),
+            &[],
+        );
+        assert_eq!(low.len(), 1);
+        assert_eq!(low[0].to_buy, Qty::units(1500));
+        let ok = shopping_list(
+            &stock_of(&[("lait", Qty::units(2000))]),
+            &catalog(),
+            &minimum_lait(),
+            &[],
+        );
+        assert_eq!(ok.len(), 0);
+    }
+
+    #[test]
+    fn same_aisle_sorts_by_accent_insensitive_name_and_odd_category_goes_after_aisles() {
+        let mut catalog = catalog();
+        catalog.insert(
+            id("zeste"),
+            product("Zeste", Unit::G, "Hygiène et entretien", Qty::units(1)),
+        );
+        catalog.insert(
+            id("eponge"),
+            product("Éponge", Unit::Pc, "Hygiène et entretien", Qty::units(1)),
+        );
+        catalog.insert(
+            id("truc"),
+            product("Truc", Unit::Pc, "Rayon inventé", Qty::units(1)),
+        );
+        let list = shopping_list(
+            &Stock::default(),
+            &catalog,
+            &BTreeMap::new(),
+            &[
+                manual("truc", Qty::units(1)),
+                manual("zeste", Qty::units(1)),
+                manual("eponge", Qty::units(1)),
+                manual("lait", Qty::units(1)),
+            ],
+        );
+        let order: Vec<&str> = list.iter().map(|e| e.product.as_str()).collect();
+        assert_eq!(order, ["lait", "eponge", "zeste", "truc"]);
     }
 }
