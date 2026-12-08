@@ -27,3 +27,6 @@ a:focus-visible, .btn:focus-visible { outline: 3px solid var(--accent); outline-
   nav a { flex: 1; min-height: 52px; font-size: 15px; }
   main { padding: 14px 12px 30px; }
 }
+
+/* Échec du démarrage (start.js) : message lisible à la place de l'écran. */
+.start-error { grid-column: 1 / -1; align-self: start; margin: 20px; padding: 14px 16px; border-radius: var(--r); background: #4a2222; border: 1px solid #8b3039; }

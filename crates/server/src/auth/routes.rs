@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use axum::Form;
@@ -16,6 +17,7 @@ use tokio::sync::Semaphore;
 use tower_http::services::ServeDir;
 use zeroize::Zeroizing;
 
+use super::client::first_time;
 use super::guard::{COOKIE_NAME, blocking_outcome, require_session, session_token, unix_now};
 use super::pages::{home_page, login_page};
 use super::{
@@ -28,8 +30,10 @@ const LOGIN_BODY_LIMIT: usize = 4096;
 const COOKIE_MAX_AGE_SECS: i64 = 7_776_000;
 const COOKIE_ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
-/// Fichiers à empreinte de `trunk` : leur nom change avec leur contenu.
-const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+/// Fichiers à empreinte de `trunk` : leur nom change avec leur contenu. `private` : servis
+/// derrière la session, aucun cache partagé ne doit les garder.
+const IMMUTABLE: &str = "private, max-age=31536000, immutable";
+static WARNED_INDEX_UNREADABLE: AtomicBool = AtomicBool::new(false);
 const BAD_LOGIN: &str = "Identifiant ou mot de passe incorrect";
 
 /// État d'authentification partagé par les requêtes.
@@ -59,14 +63,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
     let protected = Router::new()
         .route("/", get(home))
         .route("/logout", post(logout));
-    let protected = match &state.web_dir {
-        Some(dir) => {
-            protected.fallback_service(ServeDir::new(dir).append_index_html_on_directories(false))
-        }
-        None => protected.fallback(|| async { StatusCode::NOT_FOUND }),
-    }
-    .layer(from_fn(long_cache_for_hashed))
-    .layer(from_fn_with_state(state.clone(), require_session));
+    let protected = with_screen_files(protected, state.web_dir.as_deref())
+        .layer(from_fn_with_state(state.clone(), require_session));
     Router::new()
         .route(
             "/login",
@@ -76,6 +74,22 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .merge(protected)
         .layer(map_response(security_headers))
+}
+
+/// Fichiers de l'écran en repli des routes de `router` (404 sans dossier).
+fn with_screen_files<S: Clone + Send + Sync + 'static>(
+    router: Router<S>,
+    web_dir: Option<&std::path::Path>,
+) -> Router<S> {
+    match web_dir {
+        // Le cache long ne s'applique qu'aux fichiers, jamais aux routes (`/api/…`).
+        Some(dir) => router.fallback_service(
+            Router::new()
+                .fallback_service(ServeDir::new(dir).append_index_html_on_directories(false))
+                .layer(from_fn(long_cache_for_hashed)),
+        ),
+        None => router.fallback(|| async { StatusCode::NOT_FOUND }),
+    }
 }
 
 async fn security_headers(mut response: Response) -> Response {
@@ -103,7 +117,11 @@ async fn home(State(state): State<AppState>) -> Html<String> {
     if let Some(dir) = &state.web_dir {
         match tokio::fs::read_to_string(dir.join("index.html")).await {
             Ok(index) => return Html(index),
-            Err(err) => tracing::warn!(error = %err, "index.html de l'écran illisible"),
+            // Vérifié au démarrage : une disparition ensuite n'est signalée qu'une fois.
+            Err(err) if first_time(&WARNED_INDEX_UNREADABLE) => {
+                tracing::warn!(error = %err, "index.html de l'écran illisible (les suivantes en debug)");
+            }
+            Err(err) => tracing::debug!(error = %err, "index.html de l'écran illisible"),
         }
     }
     home_page()
@@ -325,6 +343,35 @@ mod tests {
         ] {
             assert!(!is_hashed(plain), "{plain}");
         }
+    }
+
+    #[tokio::test]
+    async fn long_cache_only_for_screen_files() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().expect("dossier");
+        std::fs::write(dir.path().join("app-abc123.wasm"), b"\0asm").expect("wasm");
+        let router = with_screen_files(
+            Router::new().route("/api/export-abc123", get(|| async { "ok" })),
+            Some(dir.path()),
+        );
+        let cache_of = |uri: &'static str| {
+            let router = router.clone();
+            async move {
+                let response = router
+                    .oneshot(Request::get(uri).body(Body::empty()).expect("requête"))
+                    .await
+                    .expect("réponse");
+                assert_eq!(response.status(), StatusCode::OK, "{uri}");
+                response.headers().get(header::CACHE_CONTROL).cloned()
+            }
+        };
+        assert_eq!(cache_of("/api/export-abc123").await, None);
+        assert_eq!(
+            cache_of("/app-abc123.wasm").await,
+            Some(HeaderValue::from_static(IMMUTABLE))
+        );
     }
 
     #[tokio::test]

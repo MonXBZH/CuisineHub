@@ -155,7 +155,7 @@ async fn serves_hashed_asset_with_long_cache() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         header_of(&response, "cache-control"),
-        "public, max-age=31536000, immutable"
+        "private, max-age=31536000, immutable"
     );
     assert_eq!(header_of(&response, "content-type"), "application/wasm");
     assert_eq!(bytes(response).await, WASM);
@@ -175,7 +175,7 @@ async fn web_dir_does_not_leak_outside_files() {
         "/..%2fcuisinehub.db",
     ] {
         let response = hub.send(get(uri, Some(&cookie))).await;
-        assert_ne!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
     }
 }
 

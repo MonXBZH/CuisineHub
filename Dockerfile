@@ -14,18 +14,27 @@ FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0 AS xx
 
 # ---------- Écran (WebAssembly) ----------
 # Le wasm ne dépend pas de l'architecture cible : construit une fois sur la machine de build.
+# Outils de crates/web/Trunk.toml [tools] pris de sources vérifiées (crates.io avec --locked, apt
+# Debian signé pour binaryen 120 de trixie) ; `trunk build --offline` échoue s'il lui manque quoi
+# que ce soit au lieu de le télécharger.
 FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS web
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends binaryen \
+    && rm -rf /var/lib/apt/lists/*
 ARG TRUNK_VERSION=0.22.2
+ARG WASM_BINDGEN_VERSION=0.2.130
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     rustup target add wasm32-unknown-unknown \
-    && cargo install trunk --locked --version "$TRUNK_VERSION" --no-default-features --features rustls
+    && cargo install --locked trunk --version "$TRUNK_VERSION" --no-default-features --features rustls \
+    && cargo install --locked wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION"
 WORKDIR /src
 COPY . .
-# trunk télécharge wasm-bindgen (version de Cargo.lock) et wasm-opt.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,id=cuisinehub-target-wasm \
-    cd crates/web \
-    && trunk build --release --locked \
+    cargo fetch --locked \
+    && cd crates/web \
+    && trunk build --release --offline --locked \
+    && ./check-dist.sh \
     && rm -f dist/.trunk-lock \
     && cp -r dist /web
 

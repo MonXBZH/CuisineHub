@@ -5,3 +5,9 @@ dist = "dist"
 # Aucun script en ligne (CSP sans 'unsafe-inline') : trunk garde ses préchargements, mais le
 # démarrage passe par start.js, référencé par src.
 pattern_script = ""
+
+# Outils épinglés : l'image et la CI les installent d'une source vérifiée (cargo --locked, apt
+# Debian trixie) et construisent en `--offline`, donc rien n'est téléchargé sans contrôle.
+[tools]
+wasm_bindgen = "0.2.130"
+wasm_opt = "version_120"

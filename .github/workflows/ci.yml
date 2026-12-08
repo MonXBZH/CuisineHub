@@ -35,3 +35,12 @@ jobs:
       # Avis de sécurité RustSEC contre Cargo.lock : un avis sur une dépendance fait échouer le statut.
       - run: cargo install cargo-audit --locked --version 0.23.0
       - run: cargo audit
+  # L'écran tel que l'image le construit (étape « web » du Dockerfile) : outils épinglés et vérifiés,
+  # `trunk build --offline`, puis check-dist.sh refuse tout script en ligne (CSP sans 'unsafe-inline').
+  screen:
+    name: screen build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build --target web .

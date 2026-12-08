@@ -1,9 +1,9 @@
 //! Configuration par variables d'environnement (conteneur, systemd…).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::auth::{Credentials, TrustedProxy};
 
@@ -73,12 +73,17 @@ impl Config {
                 ));
                 None
             };
+        let web_dir = checked_web_dir(
+            web_dir_from_lookup(&lookup, Path::is_dir),
+            &db_path,
+            &mut warnings,
+        )?;
         Ok(Self {
             addr,
             db_path,
             credentials,
             trusted_proxy,
-            web_dir: web_dir_from_lookup(&lookup, std::path::Path::is_dir),
+            web_dir,
             warnings,
         })
     }
@@ -116,12 +121,58 @@ fn db_path_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> PathBuf {
 /// Dossier de l'écran : la variable s'il y en a une, sinon `/app/web` s'il existe (image).
 fn web_dir_from_lookup(
     lookup: &impl Fn(&str) -> Option<String>,
-    exists: impl Fn(&std::path::Path) -> bool,
+    exists: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     lookup(WEB_DIR_VAR)
         .filter(|v| !v.trim().is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(DEFAULT_WEB_DIR)).filter(|p| exists(p)))
+}
+
+/// Écran utilisable : un `index.html` présent (sinon un avertissement et la page minimale), et
+/// jamais la base parmi les fichiers servis.
+///
+/// # Errors
+/// Si la base est dans le dossier de l'écran.
+fn checked_web_dir(
+    web_dir: Option<PathBuf>,
+    db_path: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Option<PathBuf>> {
+    let Some(dir) = web_dir else {
+        return Ok(None);
+    };
+    let Ok(real_dir) = dir.canonicalize() else {
+        warnings.push(format!(
+            "{WEB_DIR_VAR} : dossier « {} » introuvable, page minimale affichée",
+            dir.display()
+        ));
+        return Ok(None);
+    };
+    if canonical_file(db_path).starts_with(&real_dir) {
+        bail!(
+            "{WEB_DIR_VAR} contient la base ({DB_VAR}) : elle serait téléchargeable, \
+             choisis un dossier séparé"
+        );
+    }
+    if !real_dir.join("index.html").is_file() {
+        warnings.push(format!(
+            "{WEB_DIR_VAR} : index.html absent de « {} », page minimale affichée",
+            dir.display()
+        ));
+        return Ok(None);
+    }
+    Ok(Some(dir))
+}
+
+/// Chemin réel d'un fichier qui n'existe pas forcément encore (base créée au démarrage).
+fn canonical_file(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| {
+        match (path.parent().map(Path::canonicalize), path.file_name()) {
+            (Some(Ok(dir)), Some(name)) => dir.join(name),
+            _ => path.to_path_buf(),
+        }
+    })
 }
 
 fn addr_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<SocketAddr> {
@@ -212,6 +263,62 @@ mod tests {
         );
         let blank = |key: &str| (key == WEB_DIR_VAR).then(|| "  ".to_owned());
         assert_eq!(web_dir_from_lookup(&blank, |_| false), None);
+    }
+
+    /// Dossier d'écran temporaire, avec ou sans `index.html`.
+    fn screen(with_index: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("dossier");
+        if with_index {
+            std::fs::write(dir.path().join("index.html"), "<!doctype html>").expect("index");
+        }
+        dir
+    }
+
+    #[test]
+    fn database_inside_web_dir_refuses_to_start() {
+        let web = screen(true);
+        let web_path = web.path().to_str().expect("utf-8");
+        for db in [
+            web.path().join("cuisinehub.db"),
+            web.path().join("sous-dossier/cuisinehub.db"),
+            web.path().join("sous-dossier/../cuisinehub.db"),
+        ] {
+            std::fs::create_dir_all(web.path().join("sous-dossier")).expect("dossier");
+            let db = db.to_str().expect("utf-8");
+            let err = config(&[(WEB_DIR_VAR, web_path), (DB_VAR, db)]).expect_err(db);
+            assert!(err.to_string().contains(WEB_DIR_VAR), "{err:#}");
+        }
+        // Base dans le parent de l'écran : les fichiers servis ne l'atteignent pas.
+        let outside = web
+            .path()
+            .parent()
+            .expect("parent")
+            .join("hub-hors-ecran.db");
+        let ok = config(&[
+            (WEB_DIR_VAR, web_path),
+            (DB_VAR, outside.to_str().expect("utf-8")),
+        ])
+        .expect("base hors de l'écran");
+        assert_eq!(ok.web_dir.as_deref(), Some(web.path()));
+    }
+
+    #[test]
+    fn web_dir_without_index_warns_once_and_keeps_the_minimal_page() {
+        let empty = screen(false);
+        let missing = empty.path().join("absent");
+        for dir in [empty.path(), missing.as_path()] {
+            let c = config(&[(WEB_DIR_VAR, dir.to_str().expect("utf-8"))]).expect("démarre");
+            assert_eq!(c.web_dir, None);
+            assert_eq!(
+                c.warnings
+                    .iter()
+                    .filter(|w| w.contains(WEB_DIR_VAR))
+                    .count(),
+                1,
+                "{:?}",
+                c.warnings
+            );
+        }
     }
 
     #[test]
