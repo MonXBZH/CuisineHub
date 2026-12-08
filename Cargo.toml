@@ -4,7 +4,7 @@ members = ["crates/core", "crates/server"]
 
 [workspace.package]
 # Version de l'application : unique source de vérité, le tag de release doit être « v<version> ».
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
