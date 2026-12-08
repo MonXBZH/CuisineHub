@@ -29,7 +29,7 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 | `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `127.0.0.1` (fermé : à ouvrir sur l'IP interne que NPM Plus joint) |
 | `CUISINEHUB_PORT` | port publié sur l'hôte (le conteneur garde 8080) | `8080` |
 | `TZ` | fuseau du foyer : péremptions et planning au jour local | `Europe/Paris` |
-| `RUST_LOG` | niveau des journaux (`info`, `debug`…) | `info` |
+| `RUST_LOG` | niveau des journaux (`info`, `debug`…) ; même à `error` ou `off`, le mot de passe généré au premier lancement est écrit sur la sortie d'erreur | `info` |
 | `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `<version>-dev` |
 
 Une variable vide compte comme absente. Sans mot de passe fourni, le serveur en génère un au premier lancement (§3).
@@ -87,7 +87,7 @@ Un seul compte pour le foyer, posé par variables d'environnement.
    rotation du journal. Ensuite, pose ta propre empreinte (points 1 et 2) ou accepte ce risque.
    **Mot de passe oublié** : `docker compose run --rm cuisinehub reset-password` (efface le mot de passe généré, sur le
    même volume `/data`). Sous Portainer, la console d'un conteneur arrêté n'existe pas (image sans shell) : arrête la
-   stack, puis, sur la machine Docker,
+   stack, puis, sur la machine Docker (après `docker login ghcr.io` : l'image est privée),
    `docker run --rm -v <stack>_cuisinehub-data:/data ghcr.io/monxbzh/cuisinehub reset-password`. Redémarre ensuite : un
    nouveau mot de passe est généré et affiché, et tous les appareils sont déconnectés. La commande refuse une base
    absente (« base introuvable ») et reste sans effet tant que `CUISINEHUB_PASSWORD_HASH` ou `CUISINEHUB_PASSWORD` est posé.
