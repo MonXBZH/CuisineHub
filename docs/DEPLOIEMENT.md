@@ -209,16 +209,28 @@ On ne pousse jamais directement sur `main` : tout passe par `dev`, et `main` ne 
    Mettre `CUISINEHUB_TAG` sur la nouvelle version, puis « Update the stack » en re-téléchargeant l'image.
 5. **Après une fusion**, remettre `dev` à niveau : `git switch dev && git merge main && git push`.
 
-**Protection de `main`** : les règles de branche de GitHub demandent GitHub Pro pour un dépôt privé. En attendant,
-des hooks versionnés refusent tout commit sur `main` et tout push vers `main` ; à activer une fois par clone :
+**`main` est la branche par défaut du dépôt**, et ne sert qu'aux fusions, aux tags et aux releases. Ce n'est pas
+cosmétique : `images.yml` pose le tag d'image `latest` avec `{{is_default_branch}}`, qui ne vaut vrai que sur la
+branche par défaut.
+
+**Protection de `main`** : deux garde-fous, l'un local, l'autre sur GitHub.
+
+Des hooks versionnés refusent tout commit sur `main` et tout push vers `main` ; à activer une fois par clone :
 
 ```sh
 git config core.hooksPath .githooks
 ```
 
-Avec GitHub Pro (Settings → Rules → Rulesets → New branch ruleset, cible « Include default branch », Active) :
-interdire la suppression et le force push, exiger une pull request (0 approbation), exiger le statut `tests`
-(il n'apparaît dans la liste qu'après une première exécution du workflow `ci`), fusion autorisée : « Merge » seulement.
+Sur GitHub (le dépôt est public : les règles de branche n'y demandent aucun abonnement), Settings → Rules →
+Rulesets → New branch ruleset, Active, cible « Include by name » → `main` — nommer la branche plutôt que
+« Include default branch », pour que la règle ne suive pas un changement de branche par défaut :
+interdire la suppression et le force push, exiger une pull request (0 approbation), exiger les statuts `tests` et
+`screen build` (ils n'apparaissent dans la liste qu'après une première exécution du workflow `ci`), fusion
+autorisée : « Merge » seulement, et laisser la « Bypass list » vide — sinon un administrateur du dépôt peut
+encore pousser directement sur `main`.
+
+Un second ruleset, de type tag, cible `v*` avec « Restrict updates » et « Restrict deletions » : un tag publié ne
+peut plus être déplacé, donc l'image et le `git describe` d'une release restent ce qu'ils étaient.
 
 ## 6. Tests en local
 
