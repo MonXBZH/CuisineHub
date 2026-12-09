@@ -7,6 +7,7 @@ use leptos::prelude::*;
 
 use crate::api::{Feedback, UNAVAILABLE};
 use crate::events;
+use crate::recipes::{CookToast, RecipesTab};
 use crate::stock::{self, StockTab};
 
 /// Onglet affiché.
@@ -86,9 +87,11 @@ pub fn App() -> impl IntoView {
             }}
             {move || match tab.get() {
                 Tab::Stock => view! { <StockTab data=stock /> }.into_any(),
-                other => view! { <h2>{other.label()}</h2> }.into_any(),
+                Tab::Recettes => view! { <RecipesTab data=stock /> }.into_any(),
+                Tab::Courses => view! { <h2>{Tab::Courses.label()}</h2> }.into_any(),
             }}
         </main>
+        <CookToast data=stock />
     }
 }
 

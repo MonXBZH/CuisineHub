@@ -4,6 +4,7 @@
 mod api;
 mod app;
 mod events;
+mod recipes;
 mod stock;
 
 fn main() {

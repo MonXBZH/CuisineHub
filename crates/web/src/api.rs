@@ -63,11 +63,32 @@ pub async fn put<T: DeserializeOwned>(path: String, body: impl Serialize) -> Res
     send(Method::PUT, &path, Some(body)).await
 }
 
+/// `POST /api{path}` dont seul le succès compte (204, ou corps ignoré).
+pub async fn post_done(path: String, body: Option<impl Serialize>) -> Result<(), Failure> {
+    accept(Method::POST, &path, body).await.map(drop)
+}
+
+/// `DELETE /api{path}`.
+pub async fn delete(path: String) -> Result<(), Failure> {
+    accept(Method::DELETE, &path, None::<()>).await.map(drop)
+}
+
 async fn send<T: DeserializeOwned>(
     method: Method,
     path: &str,
     body: Option<impl Serialize>,
 ) -> Result<T, Failure> {
+    let response = accept(method, path, body).await?;
+    // Un corps illisible ici est une panne du serveur, pas une saisie à corriger.
+    response.json().await.map_err(|_| Failure::Unavailable)
+}
+
+/// Réponse en succès (2xx), sinon l'échec.
+async fn accept(
+    method: Method,
+    path: &str,
+    body: Option<impl Serialize>,
+) -> Result<Response, Failure> {
     let builder = RequestBuilder::new(&format!("/api{path}")).method(method);
     let request = match body {
         Some(body) => builder.json(&body),
@@ -82,10 +103,9 @@ async fn send<T: DeserializeOwned>(
     }
 }
 
-async fn read<T: DeserializeOwned>(response: Response) -> Result<T, Failure> {
+async fn read(response: Response) -> Result<Response, Failure> {
     match outcome(response.status()) {
-        // Un corps illisible ici est une panne du serveur, pas une saisie à corriger.
-        Outcome::Success => response.json().await.map_err(|_| Failure::Unavailable),
+        Outcome::Success => Ok(response),
         Outcome::Login => {
             let _ = window().location().set_href(LOGIN);
             Err(Failure::LoggedOut)

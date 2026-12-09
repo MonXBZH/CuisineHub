@@ -17,7 +17,10 @@ use crate::api::{self, Failure};
 
 /// Identifiant du produit : celui du catalogue, sinon celui du produit créé (ou déjà créé
 /// entre-temps sous ce nom).
-async fn resolve(known: Option<ProductId>, new: NewProduct) -> Result<ProductId, Failure> {
+pub(crate) async fn resolve(
+    known: Option<ProductId>,
+    new: NewProduct,
+) -> Result<ProductId, Failure> {
     if let Some(id) = known {
         return Ok(id);
     }
@@ -197,13 +200,27 @@ pub fn AddForm(data: Data, cards: CardsUi, open: RwSignal<bool>) -> impl IntoVie
 fn NewProductFields(fields: Fields) -> impl IntoView {
     view! {
         <p class="hint">"Nouveau produit : choisis son unité et son rayon."</p>
-        <select aria-label="Unité" bind:value=fields.unit>
+        <UnitAisle unit=fields.unit aisle=fields.aisle />
+        <input
+            aria-label="Minimum à garder (facultatif)"
+            placeholder="Minimum (facultatif, ex. 2 L)"
+            autocomplete="off"
+            bind:value=fields.minimum
+        />
+    }
+}
+
+/// Unité et rayon d'un produit à créer.
+#[component]
+pub(crate) fn UnitAisle(unit: RwSignal<String>, aisle: RwSignal<String>) -> impl IntoView {
+    view! {
+        <select aria-label="Unité" bind:value=unit>
             {UNITS
                 .iter()
                 .map(|(value, label)| view! { <option value=*value>{*label}</option> })
                 .collect_view()}
         </select>
-        <select aria-label="Rayon" required bind:value=fields.aisle>
+        <select aria-label="Rayon" required bind:value=aisle>
             <option value="" disabled>
                 "Rayon…"
             </option>
@@ -212,12 +229,6 @@ fn NewProductFields(fields: Fields) -> impl IntoView {
                 .map(|aisle| view! { <option value=*aisle>{*aisle}</option> })
                 .collect_view()}
         </select>
-        <input
-            aria-label="Minimum à garder (facultatif)"
-            placeholder="Minimum (facultatif, ex. 2 L)"
-            autocomplete="off"
-            bind:value=fields.minimum
-        />
     }
 }
 
@@ -272,7 +283,7 @@ fn DuplicatePrompt(
 
 /// Noms du catalogue proposés pendant la saisie du produit.
 #[component]
-fn Suggestions(data: Data) -> impl IntoView {
+pub(crate) fn Suggestions(data: Data) -> impl IntoView {
     let names = move || {
         data.products.value.with(|products| {
             products
