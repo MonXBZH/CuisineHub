@@ -32,7 +32,7 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 | `CUISINEHUB_WEB_DIR` | dossier des fichiers de l'écran construits par `trunk` ; l'image les contient déjà, à ne poser que pour un écran construit à part ; sans `index.html`, avertissement et page « Connecté » minimale ; refusé s'il contient la base | `/app/web` s'il existe |
 | `TZ` | fuseau du conteneur | `Europe/Paris` |
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) ; même à `error` ou `off`, le mot de passe généré au premier lancement est écrit sur la sortie d'erreur | `info` |
-| `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `<version>-dev` |
+| `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `dev` |
 
 Une variable vide compte comme absente. Sans mot de passe fourni, le serveur en génère un au premier lancement (§3).
 
@@ -191,20 +191,22 @@ On ne pousse jamais directement sur `main` : tout passe par `dev`, et `main` ne 
 2. **Mise en production** : pull request `dev` → `main`, fusionnée quand le statut `tests` est vert, en
    « Create a merge commit » (pas de squash ni de rebase, sinon les historiques de `dev` et `main` divergent).
    La fusion sur `main` relance les tests, puis publie les images `latest` et `sha-xxxxxxx`.
-3. **Version** : d'abord, sur `dev`, mettre le nouveau numéro dans `Cargo.toml` (`[workspace.package] version`, sans
-   le « v ») puis `cargo check` pour mettre `Cargo.lock` à jour. Après la fusion, sur `main` à jour :
+3. **Version** : le numéro est libre, et le tag git en est la seule trace — il n'y en a aucun dans `Cargo.toml`,
+   et rien dans la CI ne vérifie de correspondance. Avant de fusionner, ajouter sur `dev` l'entrée du
+   [CHANGELOG.md](../CHANGELOG.md) : son numéro sera le tag sans son « v », et c'est lui que l'écran affiche dans
+   « Quoi de neuf ». Après la fusion, sur `main` à jour :
    ```sh
    git switch main && git pull
    git tag -a v1.3.0 -m "v1.3.0 : <titre>" && git push origin v1.3.0
    ```
-   → images `1.3.0`. La CI refuse un tag qui n'est pas sur `main` ou qui ne correspond pas à la version de
-   `Cargo.toml`. Puis la release GitHub, avec les nouveautés en français :
+   → images `1.3.0`. La CI refuse un tag qui n'est pas sur `main`. Puis la release GitHub, dont les notes sont
+   l'entrée du `CHANGELOG.md` recopiée :
    ```sh
    gh release create v1.3.0 --verify-tag --title "v1.3.0 : <titre>" --notes "## Ajouté
    - …"
    ```
    La version est lue par `git describe` au build et inscrite dans le journal de démarrage (plus dans `/health`, public) : « 1.3.0 », ou « 1.3.0-3-gabc1234 »
-   pour un commit de `main` postérieur au tag. Un build local renvoie « 1.3.0-dev ».
+   pour un commit de `main` postérieur au tag. Un build local renvoie « dev », faute de tag.
 4. **Portainer** lit le compose sur `main` : un changement du compose n'arrive en production qu'après la fusion.
    Mettre `CUISINEHUB_TAG` sur la nouvelle version, puis « Update the stack » en re-téléchargeant l'image.
 5. **Après une fusion**, remettre `dev` à niveau : `git switch dev && git merge main && git push`.

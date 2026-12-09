@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod data;
 mod events;
+mod news;
 mod recipes;
 mod shopping;
 mod stock;

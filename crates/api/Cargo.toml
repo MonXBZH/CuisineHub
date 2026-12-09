@@ -1,6 +1,5 @@
 [package]
 name = "cuisine-api"
-version.workspace = true
 description = "Types JSON de l'API de CuisineHub, partagés par le serveur et l'écran."
 edition.workspace = true
 rust-version.workspace = true

@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "cuisine-api"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "chrono",
  "cuisine-core",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "cuisine-core"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "chrono",
  "regex",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "cuisine-web"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "chrono",
  "cuisine-api",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "cuisinehub-server"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "argon2",

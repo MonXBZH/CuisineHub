@@ -8,6 +8,8 @@ maquette
 data
 tools
 *.md
+# Sauf le journal des versions : `core` l'embarque avec include_str!, l'écran l'affiche.
+!CHANGELOG.md
 
 # L'image Rust fournit déjà la bonne version ; le fichier ferait télécharger rustfmt et clippy.
 rust-toolchain.toml

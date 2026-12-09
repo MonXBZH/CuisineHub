@@ -1,6 +1,5 @@
 [package]
 name = "cuisine-web"
-version.workspace = true
 description = "Écran de CuisineHub (Leptos côté navigateur, WebAssembly), construit par trunk."
 edition.workspace = true
 rust-version.workspace = true
@@ -18,4 +17,4 @@ leptos = { version = "0.8.23", features = ["csr"] }
 serde = "1.0.229"
 # Épinglé comme `wasm_bindgen` dans Trunk.toml : la colle JS doit venir du même outil.
 wasm-bindgen = "=0.2.130"
-web-sys = { version = "0.3.107", features = ["EventSource", "MessageEvent"] }
+web-sys = { version = "0.3.107", features = ["EventSource", "MessageEvent", "Storage"] }

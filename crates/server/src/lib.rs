@@ -40,11 +40,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONCURRENT_REQUESTS: usize = 64;
 
 /// Version affichée : celle de `git describe` fournie au build de l'image (`CUISINEHUB_VERSION`,
-/// « v1.2.1 » → « 1.2.1 », « v1.2.1-3-gabc1234 » → « 1.2.1-3-gabc1234 »), sinon la version Cargo
-/// suivie de « -dev » pour un build local.
+/// « v1.2.1 » → « 1.2.1 », « v1.2.1-3-gabc1234 » → « 1.2.1-3-gabc1234 »), sinon « dev » : un build
+/// local n'a pas de version, et aucun numéro n'est tenu à jour ailleurs qu'en tag.
 #[must_use]
 pub fn version() -> &'static str {
-    const DEV: &str = concat!(env!("CARGO_PKG_VERSION"), "-dev");
+    const DEV: &str = "dev";
     option_env!("CUISINEHUB_VERSION")
         .map(|v| v.trim().trim_start_matches('v'))
         .filter(|v| !v.is_empty())
