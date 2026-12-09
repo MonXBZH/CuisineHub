@@ -1,4 +1,5 @@
-//! API JSON `/api/…` de l'écran : produits, stock, cartes rapides, recettes et temps réel.
+//! API JSON `/api/…` de l'écran : produits, stock, cartes rapides, recettes, courses et temps
+//! réel.
 //!
 //! Montée derrière `require_session` (401 sans session, contrôle `Origin` des méthodes non
 //! sûres). Les types échangés sont ceux de `cuisine-api`. Journaux : identifiants seulement,
@@ -9,13 +10,14 @@ mod error;
 mod events;
 mod products;
 mod recipes;
+mod shopping;
 mod stock;
 
 use std::time::SystemTime;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use chrono::{DateTime, NaiveDate, Utc};
 use cuisine_api::Topic;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -51,6 +53,17 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/recipes/{id}/input", get(recipes::input))
         .route("/recipes/{id}/cook", post(recipes::cook))
         .route("/cook/{undo}/undo", post(recipes::undo))
+        .route("/recipes/{id}/shopping", post(shopping::add_recipe))
+        .route("/shopping", get(shopping::view))
+        .route("/shopping/items", post(shopping::add_item))
+        .route("/shopping/items/{id}", delete(shopping::delete_item))
+        .route("/shopping/items/{id}/check", post(shopping::check_item))
+        .route(
+            "/shopping/products/{product}/check",
+            post(shopping::check_product),
+        )
+        .route("/shopping/purchases/{id}/uncheck", post(shopping::uncheck))
+        .route("/shopping/bought", delete(shopping::clear_bought))
         .route("/events", get(events::stream))
         // Sans repli propre, une adresse inconnue tomberait sur les fichiers de l'écran.
         .fallback(|| async { ApiError::NotFound })

@@ -9,6 +9,7 @@
 pub mod cards;
 pub mod products;
 pub mod recipes;
+pub mod shopping;
 pub mod stock;
 
 use cuisine_core::ProductId;

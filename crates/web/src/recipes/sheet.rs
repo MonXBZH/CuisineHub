@@ -1,7 +1,7 @@
 //! Fiche d'une recette : parts −/+ (le serveur recalcule), ingrédients, étapes, actions.
 
 use cuisine_api::{
-    Availability, CookRequest, Cooked, IngredientView, RecipeId, RecipeInput, Topic,
+    Availability, CookRequest, Cooked, IngredientView, RecipeId, RecipeInput, RecipeShopping, Topic,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -174,12 +174,10 @@ fn CookActions(data: Data) -> impl IntoView {
             return;
         };
         added.set(None);
-        // shortcut: corps `{servings}` envoyé avec `CookRequest` ; prendre le type de la tâche 8
-        // quand la route existera.
         data.act_with(
             api::post_done(
                 format!("/recipes/{id}/shopping"),
-                Some(CookRequest { servings }),
+                Some(RecipeShopping { servings }),
             ),
             &[Topic::Shopping],
             move |done| {

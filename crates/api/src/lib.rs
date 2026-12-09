@@ -350,6 +350,101 @@ pub struct Cooked {
     pub seconds: u32,
 }
 
+/// `POST /api/recipes/{id}/shopping` : ajoute les besoins de la recette pour `servings` parts
+/// (deux ajouts = deux lots, qui se cumulent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeShopping {
+    /// Parts voulues (1 à 100).
+    pub servings: u32,
+}
+
+/// `GET /api/shopping` : liste calculée par le serveur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShoppingView {
+    /// Produits à acheter, par rayon puis par nom.
+    pub to_buy: Vec<ToBuy>,
+    /// Articles libres en attente (sans stock), du plus ancien au plus récent.
+    pub free: Vec<FreeItem>,
+    /// Achats des 7 derniers jours, du plus récent au plus ancien.
+    pub bought: Vec<Bought>,
+}
+
+/// Une ligne produit : `max(0, recettes + minimum − stock) + ajouts à la main`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToBuy {
+    /// Produit.
+    pub product: ProductId,
+    /// Nom affiché.
+    pub name: String,
+    /// Ce qui manque, formaté.
+    pub qty_text: String,
+    /// Conditionnements à prendre.
+    pub packs: u64,
+    /// Quantité achetée par défaut (`packs` × conditionnement), formatée.
+    pub buy_text: String,
+    /// D'où vient la quantité (recettes, minimum, stock, ajouts à la main).
+    pub detail: Vec<DetailLine>,
+}
+
+/// Une ligne du détail (« Gratin dauphinois, 6 parts — 1 L », « Déjà en stock — −1 L »).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetailLine {
+    /// Libellé.
+    pub label: String,
+    /// Quantité formatée, signée pour le stock déduit.
+    pub qty_text: String,
+    /// Ligne de courses en attente, pour `DELETE /api/shopping/items/{id}` (recettes et ajouts
+    /// à la main seulement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<i64>,
+}
+
+/// Article libre en attente (« éponges »).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreeItem {
+    /// Ligne, pour la cocher ou la supprimer.
+    pub id: i64,
+    /// Libellé.
+    pub label: String,
+}
+
+/// Un achat de la section « Acheté ».
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bought {
+    /// Achat, pour `POST /api/shopping/purchases/{id}/uncheck`.
+    pub purchase: i64,
+    /// Nom du produit ou libellé de l'article libre.
+    pub name: String,
+    /// Quantité ajoutée au stock, formatée ; absente pour un article libre.
+    pub qty_text: Option<String>,
+}
+
+/// `POST /api/shopping/items` : produit et quantité (`product` + `amount`), ou article libre
+/// (`label` seul).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewShoppingItem {
+    /// Produit suivi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<ProductId>,
+    /// Quantité, dans l'unité du produit (« 1 L »).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<String>,
+    /// Libellé libre (1 à 80 caractères).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// `POST /api/shopping/products/{product}/check`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckProduct {
+    /// Quantité réellement achetée ; absente : `buy_text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
