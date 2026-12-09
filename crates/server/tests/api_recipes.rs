@@ -4,7 +4,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use common::{Hub, PROXY_PEER, hub, log_in, text, via_proxy};
+use common::{Hub, PROXY_PEER, hub, log_in, next_change, text, via_proxy};
 use serde_json::{Value, json};
 
 const VISITOR: &str = "203.0.113.7";
@@ -551,4 +551,52 @@ async fn cooking_purges_cook_events_older_than_a_day() {
         "dans la journée : toujours 409"
     );
     assert_eq!(body["error"], "Trop tard pour annuler.");
+}
+
+#[tokio::test]
+async fn updating_a_recipe_announces_recipes_and_shopping() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let potatoes = product(&hub, &cookie, "Pommes de terre", "g").await;
+    let id = create_recipe(&hub, &cookie, gratin(&potatoes)).await;
+    let mut stream = hub
+        .send(PROXY_PEER, api("GET", "/api/events", &cookie, None))
+        .await;
+    let uri = format!("/api/recipes/{id}");
+    let (status, body) = call(&hub, &cookie, "PUT", &uri, Some(gratin(&potatoes))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut heard = vec![
+        next_change(&mut stream).await.expect("1er"),
+        next_change(&mut stream).await.expect("2e"),
+    ];
+    heard.sort();
+    assert_eq!(heard, ["recipes", "shopping"]);
+}
+
+#[tokio::test]
+async fn recipes_are_capped_at_500() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    hub.db
+        .with_conn(|conn| {
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+                 INSERT INTO recipes (id, title, servings, minutes, created_at, updated_at)
+                 SELECT printf('r-%08x', i), 'x' || i, 1, 0, 0, 0 FROM n",
+            )?;
+            Ok(())
+        })
+        .expect("SQL");
+    let potatoes = product(&hub, &cookie, "Pommes de terre", "g").await;
+    let (status, body) = call(
+        &hub,
+        &cookie,
+        "POST",
+        "/api/recipes",
+        Some(gratin(&potatoes)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "Trop de recettes (500 au plus).");
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM recipes"), 500);
 }

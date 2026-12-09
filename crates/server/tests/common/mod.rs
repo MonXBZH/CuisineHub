@@ -134,3 +134,25 @@ pub fn get_with_cookie(uri: &str, cookie: &str) -> Request<Body> {
 pub fn anonymous_get(uri: &str) -> Request<Body> {
     Request::get(uri).body(Body::empty()).expect("requête")
 }
+
+/// Prochain événement `changed` du flux, ou `None` après 5 s.
+pub async fn next_change(stream: &mut Response<Body>) -> Option<String> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let frame = stream.body_mut().frame().await?.ok()?;
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            let chunk = String::from_utf8(data.to_vec()).ok()?;
+            if chunk.contains("event: changed") {
+                return chunk
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data: "))
+                    .map(str::to_owned);
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}

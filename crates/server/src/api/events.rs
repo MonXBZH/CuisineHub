@@ -20,20 +20,11 @@ use crate::auth::{SessionToken, session_token, unix_now, validate};
 use crate::{AppState, Database};
 
 /// Flux ouverts en même temps, au plus (au-delà : 503).
-const STREAMS_MAX: usize = 16;
+const STREAMS_MAX: usize = 64;
 /// Commentaire envoyé sur un flux silencieux, pour que proxy et navigateur le gardent ouvert.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// Événements en attente par abonné ; un abonné en retard reçoit tout (voir `changes`).
 const BACKLOG: usize = 64;
-/// Toutes les parties : ce que relit un abonné qui a perdu des événements.
-const ALL: [Topic; 5] = [
-    Topic::Stock,
-    Topic::Products,
-    Topic::Cards,
-    Topic::Recipes,
-    Topic::Shopping,
-];
-
 /// Diffusion des changements aux écrans connectés.
 #[derive(Clone)]
 pub(crate) struct Events {
@@ -118,7 +109,7 @@ pub(crate) async fn stream(
         |(mut receiver, permit)| async move {
             let topics = match receiver.recv().await {
                 Ok(topic) => vec![topic],
-                Err(RecvError::Lagged(_)) => ALL.to_vec(),
+                Err(RecvError::Lagged(_)) => Topic::ALL.to_vec(),
                 Err(RecvError::Closed) => return None,
             };
             Some((topics, (receiver, permit)))

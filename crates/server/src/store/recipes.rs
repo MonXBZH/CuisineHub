@@ -26,6 +26,8 @@ const ITEMS_MAX: usize = 50;
 const STEP_MAX_CHARS: usize = 2000;
 /// Âge au-delà duquel une cuisson (qui n'est plus annulable) est effacée, en secondes (un jour).
 const COOK_EVENTS_KEEP_SECONDS: i64 = 86_400;
+/// Recettes, au plus.
+pub const RECIPES_MAX: i64 = 500;
 /// Refus d'une annulation expirée ou déjà faite.
 const TOO_LATE: &str = "Trop tard pour annuler.";
 
@@ -75,8 +77,15 @@ pub fn checked_counts(ingredients: usize, steps: usize) -> Result<(), StoreError
 /// Crée une recette ; identifiant `r-` suivi de 8 chiffres hexadécimaux aléatoires.
 ///
 /// # Errors
-/// [`StoreError::Invalid`] pour une saisie refusée, [`StoreError::Db`] sinon.
+/// [`StoreError::Invalid`] pour une saisie refusée ou trop de recettes ([`RECIPES_MAX`]),
+/// [`StoreError::Db`] sinon.
 pub fn create(tx: &Transaction<'_>, new: &NewRecipe, now: i64) -> Result<RecipeId, StoreError> {
+    super::check_cap(
+        tx,
+        "recipes",
+        RECIPES_MAX,
+        "Trop de recettes (500 au plus).",
+    )?;
     let new = checked(new)?;
     let id = RecipeId::new(free_id(tx, "recipes", 'r')?);
     tx.execute(

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode, header};
-use common::{HOST, Hub, PROXY_PEER, anonymous_get, hub, log_in, text, via_proxy};
+use common::{HOST, Hub, PROXY_PEER, anonymous_get, hub, log_in, next_change, text, via_proxy};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
@@ -466,28 +466,6 @@ async fn oversized_api_body_is_refused() {
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
-/// Prochain événement `changed` du flux, ou `None` après 5 s.
-async fn next_change(stream: &mut Response<Body>) -> Option<String> {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = stream.body_mut().frame().await?.ok()?;
-            let Ok(data) = frame.into_data() else {
-                continue;
-            };
-            let chunk = String::from_utf8(data.to_vec()).ok()?;
-            if chunk.contains("event: changed") {
-                return chunk
-                    .lines()
-                    .find_map(|l| l.strip_prefix("data: "))
-                    .map(str::to_owned);
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
 #[tokio::test]
 async fn subscriber_hears_stock_after_an_add() {
     let hub = hub();
@@ -525,11 +503,11 @@ async fn refused_write_publishes_nothing() {
 }
 
 #[tokio::test]
-async fn seventeenth_stream_is_refused() {
+async fn sixty_fifth_stream_is_refused() {
     let hub = hub();
     let cookie = log_in(&hub, VISITOR).await;
     let mut open = Vec::new();
-    for _ in 0..16 {
+    for _ in 0..64 {
         let stream = hub
             .send(PROXY_PEER, api("GET", "/api/events", &cookie, None))
             .await;
@@ -768,4 +746,31 @@ async fn bad_query_or_path_is_answered_in_json() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].is_string(), "{body}");
+}
+
+#[tokio::test]
+async fn products_are_capped_at_2000() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    hub.db
+        .with_conn(|conn| {
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+                 INSERT INTO products (id, name, normalized, unit, aisle, pack, step, created_at)
+                 SELECT printf('p-%08x', i), 'x' || i, 'x' || i, 'g', 'Épicerie', 100, 100, 0
+                 FROM n",
+            )?;
+            Ok(())
+        })
+        .expect("SQL");
+    let (status, body) = call(
+        &hub,
+        &cookie,
+        "POST",
+        "/api/products",
+        Some(json!({ "name": "Riz", "unit": "g", "aisle": "Épicerie" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "Trop de produits (2000 au plus).");
 }

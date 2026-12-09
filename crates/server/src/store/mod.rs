@@ -73,6 +73,23 @@ fn is_invisible(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
+/// Refuse une ligne de plus dans `table` (nom fixe, jamais saisi) si elle en a déjà `max` ;
+/// `refusal` est le message français montré tel quel.
+fn check_cap(
+    conn: &rusqlite::Connection,
+    table: &str,
+    max: i64,
+    refusal: &str,
+) -> Result<(), StoreError> {
+    let rows: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })?;
+    if rows >= max {
+        return Err(StoreError::Invalid(refusal.to_owned()));
+    }
+    Ok(())
+}
+
 /// Identifiant libre de `table` : `prefix`, un tiret et 8 chiffres hexadécimaux aléatoires.
 fn free_id(conn: &rusqlite::Connection, table: &str, prefix: char) -> Result<String, StoreError> {
     for _ in 0..ID_ATTEMPTS {

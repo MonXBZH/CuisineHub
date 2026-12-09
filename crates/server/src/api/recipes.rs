@@ -24,6 +24,8 @@ use crate::store::{products, stock};
 
 /// Une cuisson change le stock et donc ce qui reste à acheter (et parfois le lot retiré).
 const COOK_TOPICS: [Topic; 2] = [Topic::Stock, Topic::Shopping];
+/// Modifier ou supprimer une recette change aussi ses lignes de courses (titre, lot retiré).
+const RECIPE_TOPICS: [Topic; 2] = [Topic::Recipes, Topic::Shopping];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,12 +116,7 @@ fn exact_amount(qty: Qty, unit: Unit) -> String {
         Unit::Ml => "ml",
         Unit::Pc => "pc",
     };
-    let (units, hundredths) = (qty.hundredths() / 100, qty.hundredths() % 100);
-    match hundredths {
-        0 => format!("{units} {suffix}"),
-        h if h % 10 == 0 => format!("{units},{} {suffix}", h / 10),
-        h => format!("{units},{h:02} {suffix}"),
-    }
+    format!("{} {suffix}", qty.exact_text())
 }
 
 /// `POST /api/recipes` : 201 avec la recette.
@@ -143,7 +140,7 @@ pub(super) async fn update(
     ApiPath(id): ApiPath<RecipeId>,
     ApiJson(input): ApiJson<RecipeInput>,
 ) -> Result<Json<RecipeView>, ApiError> {
-    write(&state, &[Topic::Recipes], move |tx| {
+    write(&state, &RECIPE_TOPICS, move |tx| {
         let new = new_recipe(&products::catalog(tx)?, input)?;
         recipes::update(tx, &id, &new, unix_now())?;
         view(tx, &id, None)
@@ -157,7 +154,7 @@ pub(super) async fn delete(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<RecipeId>,
 ) -> Result<StatusCode, ApiError> {
-    write(&state, &[Topic::Recipes, Topic::Shopping], move |tx| {
+    write(&state, &RECIPE_TOPICS, move |tx| {
         recipes::delete(tx, &id)?;
         tracing::info!(recipe = %id.as_str(), "recette supprimée");
         Ok(StatusCode::NO_CONTENT)

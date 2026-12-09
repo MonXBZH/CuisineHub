@@ -26,6 +26,15 @@ pub enum Topic {
 }
 
 impl Topic {
+    /// Toutes les parties : ce que relit un abonné qui a perdu des événements.
+    pub const ALL: [Self; 5] = [
+        Self::Stock,
+        Self::Products,
+        Self::Cards,
+        Self::Recipes,
+        Self::Shopping,
+    ];
+
     /// Donnée de l'événement SSE (`stock`, `products`…).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -362,11 +371,21 @@ pub struct RecipeShopping {
     pub servings: u32,
 }
 
+/// Réponse de `POST /api/recipes/{id}/shopping`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeAdded {
+    /// Lignes ajoutées (une par produit suivi) ; 0 : rien à ajouter.
+    pub added: u32,
+}
+
 /// `GET /api/shopping` : liste calculée par le serveur.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShoppingView {
     /// Produits à acheter, par rayon puis par nom.
     pub to_buy: Vec<ToBuy>,
+    /// Lignes de recettes en attente que le stock couvre déjà (« Lait — Gratin, 6 parts ») :
+    /// rien à acheter, mais on peut les retirer.
+    pub covered: Vec<DetailLine>,
     /// Articles libres en attente (sans stock), du plus ancien au plus récent.
     pub free: Vec<FreeItem>,
     /// Achats des 7 derniers jours, du plus récent au plus ancien.
@@ -462,6 +481,13 @@ mod tests {
         assert_eq!(patch.name, None);
         let back = serde_json::to_value(&patch).expect("json");
         assert_eq!(back, serde_json::json!({"minimum": null, "each": "120 g"}));
+    }
+
+    #[test]
+    fn all_topics_are_listed_once() {
+        let names: std::collections::BTreeSet<_> = Topic::ALL.iter().map(|t| t.as_str()).collect();
+        assert_eq!(names.len(), 5);
+        assert!(names.contains("shopping") && names.contains("products"));
     }
 
     #[test]

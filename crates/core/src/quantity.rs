@@ -131,6 +131,18 @@ impl Qty {
         self.0.div_ceil(pack)
     }
 
+    /// Nombre exact dans l'unité de base (« 1500,25 ») : `amount_for` le relit sans arrondi,
+    /// contrairement à [`Qty::display`].
+    #[must_use]
+    pub fn exact_text(self) -> String {
+        let (units, hundredths) = (self.0 / SCALE, self.0 % SCALE);
+        match hundredths {
+            0 => units.to_string(),
+            h if h % 10 == 0 => format!("{units},{}", h / 10),
+            h => format!("{units},{h:02}"),
+        }
+    }
+
     /// Affichage lisible dans l'unité donnée : 1500 g → « 1,5 kg », 250 ml → « 25 cl ».
     #[must_use]
     pub const fn display(self, unit: Unit) -> QtyDisplay {
@@ -430,6 +442,20 @@ mod tests {
             Qty::from_hundredths(150).display(Unit::Pc).to_string(),
             "1,5"
         );
+    }
+
+    #[test]
+    fn exact_text_keeps_every_hundredth_and_reads_back() {
+        let exact = |h: u64| Qty::from_hundredths(h).exact_text();
+        assert_eq!(exact(125_000), "1250");
+        assert_eq!(exact(150), "1,5");
+        assert_eq!(exact(150_025), "1500,25");
+        assert_eq!(exact(5), "0,05");
+        assert_eq!(exact(0), "0");
+        for h in [1, 25, 150_025, Qty::MAX.hundredths()] {
+            let qty = Qty::from_hundredths(h);
+            assert_eq!(amount_for(&qty.exact_text(), Unit::G), Ok(qty));
+        }
     }
 
     #[test]

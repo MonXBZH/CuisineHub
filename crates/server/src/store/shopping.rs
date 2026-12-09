@@ -160,6 +160,7 @@ pub fn bought(conn: &Connection) -> Result<Vec<BoughtRow>, StoreError> {
 
 /// Ajoute les besoins de la recette pour `servings` parts : un lot neuf, une ligne par produit
 /// suivi (besoins du même produit additionnés). Deux ajouts font deux lots qui se cumulent.
+/// Renvoie le nombre de lignes ajoutées (0 sans ingrédient suivi).
 ///
 /// # Errors
 /// [`StoreError::NotFound`] si la recette n'existe pas, [`StoreError::Invalid`] si la liste est
@@ -169,7 +170,7 @@ pub fn add_recipe(
     id: &RecipeId,
     servings: NonZeroU32,
     now: i64,
-) -> Result<(), StoreError> {
+) -> Result<u32, StoreError> {
     let recipe = recipes::load(tx, id)?;
     let mut needs: BTreeMap<ProductId, Qty> = BTreeMap::new();
     for need in recipe.needs(servings) {
@@ -183,6 +184,8 @@ pub fn add_recipe(
         [id.as_str()],
         |row| row.get(0),
     )?;
+    // Au plus `ITEMS_MAX` ingrédients : le compte tient toujours.
+    let added = u32::try_from(needs.len()).unwrap_or(u32::MAX);
     for (product, qty) in needs {
         tx.execute(
             "INSERT INTO shopping_items
@@ -198,7 +201,7 @@ pub fn add_recipe(
             ],
         )?;
     }
-    Ok(())
+    Ok(added)
 }
 
 /// Ajoute une ligne à la main ; renvoie son identifiant.

@@ -51,13 +51,21 @@ pub struct ProductPatch {
 
 /// Conservation la plus longue acceptée, en jours (cent ans).
 const SHELF_DAYS_MAX: u32 = 36_500;
+/// Produits, au plus : borne le catalogue et donc le stock (une ligne par produit au plus).
+pub const PRODUCTS_MAX: i64 = 2000;
 
 /// Crée un produit ; identifiant `p-` suivi de 8 chiffres hexadécimaux aléatoires.
 ///
 /// # Errors
 /// [`StoreError::Duplicate`] si le nom normalisé existe déjà, [`StoreError::Invalid`] pour une
-/// saisie refusée, [`StoreError::Db`] sinon.
+/// saisie refusée ou un catalogue plein ([`PRODUCTS_MAX`]), [`StoreError::Db`] sinon.
 pub fn create(tx: &Transaction<'_>, new: &NewProduct) -> Result<ProductId, StoreError> {
+    super::check_cap(
+        tx,
+        "products",
+        PRODUCTS_MAX,
+        "Trop de produits (2000 au plus).",
+    )?;
     let name = checked_name(&new.name)?;
     let key = name_key(name)?;
     check_aisle(&new.aisle)?;

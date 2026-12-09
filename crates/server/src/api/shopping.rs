@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use cuisine_api::{
-    Bought, CheckProduct, DetailLine, FreeItem, NewShoppingItem, ProductId, RecipeId,
+    Bought, CheckProduct, DetailLine, FreeItem, NewShoppingItem, ProductId, RecipeAdded, RecipeId,
     RecipeShopping, ShoppingView, ToBuy, Topic,
 };
 use cuisine_core::{ListEntry, NeedSource, Qty, Unit, amount_for, shopping_list};
@@ -37,17 +37,18 @@ pub(super) async fn view(State(state): State<AppState>) -> Result<Json<ShoppingV
     read(&state, list).await.map(Json)
 }
 
-/// `POST /api/recipes/{id}/shopping` : 204 ; les besoins de la recette pour `servings` parts.
+/// `POST /api/recipes/{id}/shopping` : `{ added }` ; les besoins de la recette pour `servings`
+/// parts.
 pub(super) async fn add_recipe(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<RecipeId>,
     ApiJson(request): ApiJson<RecipeShopping>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<RecipeAdded>, ApiError> {
     let servings = checked_servings(request.servings)?;
     write(&state, &[Topic::Shopping], move |tx| {
-        shopping::add_recipe(tx, &id, servings, unix_now())?;
-        tracing::info!(recipe = %id.as_str(), "recette ajoutée aux courses");
-        Ok(StatusCode::NO_CONTENT)
+        let added = shopping::add_recipe(tx, &id, servings, unix_now())?;
+        tracing::info!(recipe = %id.as_str(), added, "recette ajoutée aux courses");
+        Ok(Json(RecipeAdded { added }))
     })
     .await
 }
@@ -185,6 +186,24 @@ fn list(conn: &Connection) -> Result<ShoppingView, ApiError> {
                 product: entry.product,
             })
         })
+        .collect::<Vec<ToBuy>>();
+    let covered = lines
+        .iter()
+        .filter(|line| !to_buy.iter().any(|t| t.product == line.need.product))
+        .filter_map(|line| {
+            let NeedSource::Recipe {
+                title, servings, ..
+            } = &line.need.source
+            else {
+                return None;
+            };
+            let product = catalog.get(&line.need.product)?;
+            Some(DetailLine {
+                label: format!("{} — {}", product.name, recipe_label(title, *servings)),
+                qty_text: line.need.qty.display(product.unit).to_string(),
+                item: Some(line.id),
+            })
+        })
         .collect();
     let free = shopping::free(conn)?
         .into_iter()
@@ -206,6 +225,7 @@ fn list(conn: &Connection) -> Result<ShoppingView, ApiError> {
         .collect();
     Ok(ShoppingView {
         to_buy,
+        covered,
         free,
         bought,
     })
@@ -234,9 +254,8 @@ fn detail(entry: &ListEntry, unit: Unit, lines: &[PendingLine]) -> Vec<DetailLin
                 title, servings, ..
             } => {
                 recipes += need.qty;
-                let parts = if servings.get() == 1 { "part" } else { "parts" };
                 detail.push(DetailLine {
-                    label: format!("{title}, {servings} {parts}"),
+                    label: recipe_label(title, *servings),
                     qty_text: fmt(need.qty),
                     item: Some(id),
                 });
@@ -265,4 +284,10 @@ fn detail(entry: &ListEntry, unit: Unit, lines: &[PendingLine]) -> Vec<DetailLin
     }
     detail.extend(manual);
     detail
+}
+
+/// « Gratin dauphinois, 6 parts ».
+fn recipe_label(title: &str, servings: std::num::NonZeroU32) -> String {
+    let parts = if servings.get() == 1 { "part" } else { "parts" };
+    format!("{title}, {servings} {parts}")
 }

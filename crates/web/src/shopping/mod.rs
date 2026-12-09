@@ -142,6 +142,7 @@ mod tests {
         };
         let both = ShoppingView {
             to_buy: vec![to_buy("p-1"), to_buy("p-2")],
+            covered: vec![],
             free: vec![],
             bought: vec![],
         };
@@ -151,6 +152,7 @@ mod tests {
 
         let only_first = ShoppingView {
             to_buy: vec![to_buy("p-1")],
+            covered: vec![],
             ..both
         };
         ui.keep_listed(&only_first);

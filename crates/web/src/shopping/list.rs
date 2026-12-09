@@ -106,6 +106,7 @@ mod tests {
     fn products_then_free_items_then_bought_under_its_heading() {
         let view = ShoppingView {
             to_buy: vec![milk()],
+            covered: vec![],
             free: vec![sponges()],
             bought: vec![potatoes()],
         };
@@ -124,12 +125,14 @@ mod tests {
     fn no_heading_without_purchases_and_nothing_for_an_empty_list() {
         let view = ShoppingView {
             to_buy: vec![],
+            covered: vec![],
             free: vec![sponges()],
             bought: vec![],
         };
         assert_eq!(rows(&view), [Row::Free(sponges())]);
         let empty = ShoppingView {
             to_buy: vec![],
+            covered: vec![],
             free: vec![],
             bought: vec![],
         };

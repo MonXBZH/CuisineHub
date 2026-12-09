@@ -522,3 +522,61 @@ async fn unknown_targets_are_not_found() {
     let (status, _) = check(&hub, &cookie, "p-00000001").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn adding_a_recipe_tells_how_many_lines_were_added() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let milk = milk(&hub, &cookie).await;
+    let recipe = gratin(&hub, &cookie, &milk).await;
+    let uri = format!("/api/recipes/{recipe}/shopping");
+    let (status, body) = call(&hub, &cookie, "POST", &uri, Some(json!({ "servings": 6 }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "added": 1 }));
+
+    let untracked = json!({
+        "title": "Salade",
+        "servings": 2,
+        "minutes": 5,
+        "ingredients": [{ "label": "Sel" }],
+        "steps": []
+    });
+    let salad = ok(&hub, &cookie, "POST", "/api/recipes", Some(untracked)).await;
+    let uri = format!(
+        "/api/recipes/{}/shopping",
+        salad["id"].as_str().expect("id")
+    );
+    let (status, body) = call(&hub, &cookie, "POST", &uri, Some(json!({ "servings": 2 }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "added": 0 }));
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM shopping_items"), 1);
+}
+
+#[tokio::test]
+async fn recipe_lines_covered_by_stock_stay_visible_and_removable() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let milk = milk(&hub, &cookie).await;
+    set_stock(&hub, &cookie, &milk, "5 L").await;
+    let recipe = gratin(&hub, &cookie, &milk).await;
+    add_recipe(&hub, &cookie, &recipe).await;
+
+    let list = shopping(&hub, &cookie).await;
+    assert_eq!(list["to_buy"], json!([]), "{list}");
+    let covered = list["covered"].as_array().expect("couvert");
+    assert_eq!(covered.len(), 1, "{list}");
+    assert_eq!(covered[0]["label"], "Lait — Gratin dauphinois, 6 parts");
+    assert_eq!(covered[0]["qty_text"], "1 L");
+    let item = covered[0]["item"].as_i64().expect("ligne");
+
+    ok(
+        &hub,
+        &cookie,
+        "DELETE",
+        &format!("/api/shopping/items/{item}"),
+        None,
+    )
+    .await;
+    assert_eq!(shopping(&hub, &cookie).await["covered"], json!([]));
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM shopping_items"), 0);
+}
