@@ -253,6 +253,65 @@ async fn two_simultaneous_checks_make_one_purchase() {
 }
 
 #[tokio::test]
+async fn check_refuses_a_zero_amount() {
+    let hub = hub();
+    let (cookie, milk, _) = spec_example(&hub).await;
+
+    let uri = format!("/api/shopping/products/{milk}/check");
+    let (status, body) = call(
+        &hub,
+        &cookie,
+        "POST",
+        &uri,
+        Some(json!({ "amount": "0 L" })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM purchases"), 0);
+    assert_eq!(stock_text(&hub, &cookie, &milk).await, "1 L");
+}
+
+#[tokio::test]
+async fn pending_lines_are_capped_at_500() {
+    let hub = hub();
+    let (cookie, _, recipe) = spec_example(&hub).await;
+    hub.db
+        .with_conn(|conn| {
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 499)
+                 INSERT INTO shopping_items (label, origin, created_at)
+                 SELECT 'x' || i, 'manual', 0 FROM n",
+            )?;
+            Ok(())
+        })
+        .expect("SQL");
+    assert_eq!(
+        count(
+            &hub,
+            "SELECT COUNT(*) FROM shopping_items WHERE purchase_id IS NULL"
+        ),
+        500
+    );
+
+    let (status, body) = call(
+        &hub,
+        &cookie,
+        "POST",
+        "/api/shopping/items",
+        Some(json!({ "label": "Éponges" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "Liste de courses pleine.");
+    let uri = format!("/api/recipes/{recipe}/shopping");
+    let (status, body) = call(&hub, &cookie, "POST", &uri, Some(json!({ "servings": 6 }))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "Liste de courses pleine.");
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM shopping_items"), 500);
+}
+
+#[tokio::test]
 async fn check_accepts_an_adjusted_amount() {
     let hub = hub();
     let (cookie, milk, _) = spec_example(&hub).await;

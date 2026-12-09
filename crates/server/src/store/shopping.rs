@@ -17,6 +17,22 @@ use super::{LABEL_MAX_CHARS, StoreError, checked_text, products, recipes, stock}
 pub const KEEP_BOUGHT_SECONDS: i64 = 7 * 86_400;
 /// Refus d'un cochage quand il ne reste rien en attente.
 const ALREADY_CHECKED: &str = "Déjà coché.";
+/// Lignes en attente, au plus : borne la liste et le calcul de chaque lecture.
+pub const PENDING_MAX: i64 = 500;
+
+/// Refuse d'ajouter `adding` lignes au-delà de [`PENDING_MAX`] lignes en attente.
+fn check_room(tx: &Transaction<'_>, adding: usize) -> Result<(), StoreError> {
+    let pending: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM shopping_items WHERE purchase_id IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    let adding = i64::try_from(adding).unwrap_or(i64::MAX);
+    if pending.saturating_add(adding) > PENDING_MAX {
+        return Err(StoreError::Invalid("Liste de courses pleine.".to_owned()));
+    }
+    Ok(())
+}
 
 /// Ligne produit en attente, avec son identifiant (pour la supprimer).
 #[derive(Debug, Clone)]
@@ -47,6 +63,18 @@ pub struct BoughtRow {
     pub added: Qty,
     /// Libellé de l'article libre.
     pub label: Option<String>,
+}
+
+/// Vrai s'il y a des achats de plus de [`KEEP_BOUGHT_SECONDS`] à effacer.
+///
+/// # Errors
+/// Si la lecture échoue.
+pub fn has_expired(conn: &Connection, now: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM purchases WHERE checked_at < ?1)",
+        [now.saturating_sub(KEEP_BOUGHT_SECONDS)],
+        |row| row.get(0),
+    )?)
 }
 
 /// Efface les achats de plus de [`KEEP_BOUGHT_SECONDS`] (et leurs lignes) ; renvoie leur
@@ -134,7 +162,8 @@ pub fn bought(conn: &Connection) -> Result<Vec<BoughtRow>, StoreError> {
 /// suivi (besoins du même produit additionnés). Deux ajouts font deux lots qui se cumulent.
 ///
 /// # Errors
-/// [`StoreError::NotFound`] si la recette n'existe pas, [`StoreError::Db`] sinon.
+/// [`StoreError::NotFound`] si la recette n'existe pas, [`StoreError::Invalid`] si la liste est
+/// pleine ([`PENDING_MAX`]), [`StoreError::Db`] sinon.
 pub fn add_recipe(
     tx: &Transaction<'_>,
     id: &RecipeId,
@@ -146,13 +175,15 @@ pub fn add_recipe(
     for need in recipe.needs(servings) {
         *needs.entry(need.product).or_default() += need.qty;
     }
+    let needs: Vec<(ProductId, Qty)> = needs.into_iter().filter(|(_, q)| !q.is_zero()).collect();
+    check_room(tx, needs.len())?;
     // Numéro pris sur toutes les lignes, achetées comprises : un lot ne se fond jamais dans un autre.
     let batch: i64 = tx.query_row(
         "SELECT COALESCE(MAX(batch), 0) + 1 FROM shopping_items WHERE recipe_id = ?1",
         [id.as_str()],
         |row| row.get(0),
     )?;
-    for (product, qty) in needs.into_iter().filter(|(_, qty)| !qty.is_zero()) {
+    for (product, qty) in needs {
         tx.execute(
             "INSERT INTO shopping_items
                  (product_id, qty, origin, recipe_id, servings, batch, created_at)
@@ -173,9 +204,10 @@ pub fn add_recipe(
 /// Ajoute une ligne à la main ; renvoie son identifiant.
 ///
 /// # Errors
-/// [`StoreError::Invalid`] pour un libellé refusé ou une quantité nulle, [`StoreError::Db`]
-/// sinon.
+/// [`StoreError::Invalid`] pour un libellé refusé, une quantité nulle ou une liste pleine
+/// ([`PENDING_MAX`]), [`StoreError::Db`] sinon.
 pub fn add_item(tx: &Transaction<'_>, item: &NewItem, now: i64) -> Result<i64, StoreError> {
+    check_room(tx, 1)?;
     match item {
         NewItem::Product(product, qty) => {
             if qty.is_zero() {
@@ -215,13 +247,14 @@ pub fn delete_item(tx: &Transaction<'_>, id: i64) -> Result<(), StoreError> {
     }
 }
 
-/// Coche un produit le jour `today` : un achat de `amount` (par défaut `buy_qty`), toutes ses
-/// lignes en attente y passent, une ligne `minimum` s'il contribuait, et la quantité entre au
-/// stock ; renvoie l'achat.
+/// Coche un produit le jour `today` : `amount` (par défaut `buy_qty`) entre au stock, un achat
+/// mémorise ce qui est vraiment entré, toutes ses lignes en attente y passent, et une ligne
+/// `minimum` s'il contribuait ; renvoie l'achat.
 ///
 /// # Errors
 /// [`StoreError::NotFound`] pour un produit inconnu, [`StoreError::Conflict`] s'il n'y a plus
-/// rien à acheter (déjà coché), [`StoreError::Db`] sinon.
+/// rien à acheter (déjà coché), [`StoreError::Invalid`] pour une quantité nulle,
+/// [`StoreError::Db`] sinon.
 pub fn check_product(
     tx: &Transaction<'_>,
     product: &ProductId,
@@ -242,10 +275,22 @@ pub fn check_product(
         .into_iter()
         .filter(|(id, _)| id == product)
         .collect();
-    let entry = shopping_list(&stock::load(tx)?, &catalog, &minimums, &needs)
+    let before = stock::load(tx)?;
+    let entry = shopping_list(&before, &catalog, &minimums, &needs)
         .pop()
         .ok_or_else(|| StoreError::Conflict(ALREADY_CHECKED.to_owned()))?;
-    let added = amount.unwrap_or(entry.buy_qty);
+    let amount = amount.unwrap_or(entry.buy_qty);
+    if amount.is_zero() {
+        return Err(StoreError::Invalid(
+            "La quantité doit être supérieure à zéro.".to_owned(),
+        ));
+    }
+    stock::add(tx, &catalog, product, amount, today)?;
+    // Le stock est borné à `Qty::MAX` : on mémorise ce qui est vraiment entré, pour que
+    // décocher ne retire jamais plus.
+    let added = stock::load(tx)?
+        .qty(product)
+        .saturating_sub(before.qty(product));
     tx.execute(
         "INSERT INTO purchases (product_id, added_qty, checked_at) VALUES (?1, ?2, ?3)",
         rusqlite::params![product.as_str(), added.hundredths(), now],
@@ -263,7 +308,6 @@ pub fn check_product(
             rusqlite::params![product.as_str(), from_minimum.hundredths(), now, purchase],
         )?;
     }
-    stock::add(tx, &catalog, product, added, today)?;
     Ok(purchase)
 }
 
@@ -374,6 +418,38 @@ mod tests {
         .unwrap();
         assert_eq!(purge(&tx, now).unwrap(), 1);
         assert_eq!(bought(&tx).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn near_the_cap_uncheck_removes_only_what_check_added() {
+        let mut conn = memory_db();
+        let tx = conn.transaction().unwrap();
+        let milk = products::create(&tx, &new_product("Lait", Unit::Ml)).unwrap();
+        let almost_full = Qty::MAX.hundredths() - 50;
+        tx.execute(
+            "INSERT INTO stock (product_id, qty) VALUES (?1, ?2)",
+            rusqlite::params![milk.as_str(), almost_full],
+        )
+        .unwrap();
+        add_item(&tx, &NewItem::Product(milk.clone(), Qty::units(1000)), 1).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+
+        let purchase = check_product(&tx, &milk, None, 2, today).unwrap();
+
+        assert_eq!(stock::load(&tx).unwrap().qty(&milk), Qty::MAX);
+        let added: u64 = tx
+            .query_row(
+                "SELECT added_qty FROM purchases WHERE id = ?1",
+                [purchase],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(added, 50);
+        uncheck(&tx, purchase).unwrap();
+        assert_eq!(
+            stock::load(&tx).unwrap().qty(&milk),
+            Qty::from_hundredths(almost_full)
+        );
     }
 
     #[test]

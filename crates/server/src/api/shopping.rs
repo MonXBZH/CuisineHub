@@ -11,7 +11,7 @@ use cuisine_core::{ListEntry, NeedSource, Qty, Unit, amount_for, shopping_list};
 use rusqlite::Connection;
 
 use super::error::{ApiError, ApiJson, ApiPath};
-use super::{today, write};
+use super::{read, today, write};
 use crate::AppState;
 use crate::auth::unix_now;
 use crate::store::recipes::checked_servings;
@@ -21,18 +21,20 @@ use crate::store::{products, stock};
 /// Un cochage ou un décochage change la liste et le stock.
 const STOCK_TOPICS: [Topic; 2] = [Topic::Shopping, Topic::Stock];
 
-/// `GET /api/shopping` : purge les achats de plus de 7 jours, puis calcule la liste. Écriture
-/// silencieuse : annoncer la purge ferait relire la liste à chaque écran, qui la relirait…
+/// `GET /api/shopping` : purge les achats de plus de 7 jours (s'il y en a), puis calcule la
+/// liste. Une purge ratée est journalisée sans empêcher la lecture. Écriture silencieuse :
+/// annoncer la purge ferait relire la liste à chaque écran, qui la relirait…
 pub(super) async fn view(State(state): State<AppState>) -> Result<Json<ShoppingView>, ApiError> {
-    write(&state, &[], |tx| {
-        let purged = shopping::purge(tx, unix_now())?;
-        if purged > 0 {
-            tracing::info!(purged, "achats anciens effacés");
+    let now = unix_now();
+    let expired = read(&state, move |conn| Ok(shopping::has_expired(conn, now)?)).await;
+    if matches!(expired, Ok(true)) {
+        let purged = write(&state, &[], move |tx| Ok(shopping::purge(tx, now)?)).await;
+        match purged {
+            Ok(purged) => tracing::info!(purged, "achats anciens effacés"),
+            Err(err) => tracing::warn!(error = ?err, "purge des achats anciens impossible"),
         }
-        list(tx)
-    })
-    .await
-    .map(Json)
+    }
+    read(&state, list).await.map(Json)
 }
 
 /// `POST /api/recipes/{id}/shopping` : 204 ; les besoins de la recette pour `servings` parts.
@@ -213,14 +215,20 @@ fn list(conn: &Connection) -> Result<ShoppingView, ApiError> {
 fn detail(entry: &ListEntry, unit: Unit, lines: &[PendingLine]) -> Vec<DetailLine> {
     let fmt = |q: Qty| q.display(unit).to_string();
     // `entry.needs` garde l'ordre des lignes en attente de ce produit : on retrouve leurs ids.
-    let ids = lines
+    let ids: Vec<i64> = lines
         .iter()
         .filter(|l| l.need.product == entry.product)
-        .map(|l| l.id);
+        .map(|l| l.id)
+        .collect();
+    debug_assert_eq!(
+        entry.needs.len(),
+        ids.len(),
+        "une ligne en attente par besoin"
+    );
     let mut detail = Vec::new();
     let mut manual = Vec::new();
     let mut recipes = Qty::ZERO;
-    for (need, id) in entry.needs.iter().zip(ids) {
+    for (need, &id) in entry.needs.iter().zip(&ids) {
         match &need.source {
             NeedSource::Recipe {
                 title, servings, ..
