@@ -109,6 +109,7 @@ fn view_of(catalog: &Catalog, id: &ProductId, minimum: Option<Qty>) -> Option<Pr
         unit: p.unit,
         aisle: p.category.clone(),
         pack: p.pack.display(p.unit).to_string(),
+        pack_qty: p.pack,
         step: p.step.display(p.unit).to_string(),
         shelf_days: p.shelf_days,
         each: p.each.map(|e| e.display(Unit::G).to_string()),

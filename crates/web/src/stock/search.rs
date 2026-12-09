@@ -145,6 +145,7 @@ mod tests {
             unit: Unit::G,
             aisle: "Épicerie".to_owned(),
             pack: "1 kg".to_owned(),
+            pack_qty: cuisine_api::Qty::units(1000),
             step: "100 g".to_owned(),
             shelf_days: None,
             each: None,

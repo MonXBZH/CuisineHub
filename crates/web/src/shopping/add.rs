@@ -187,6 +187,7 @@ mod tests {
             unit: Unit::Ml,
             aisle: "Crèmerie".to_owned(),
             pack: "1 L".to_owned(),
+            pack_qty: cuisine_api::Qty::units(1000),
             step: "100 ml".to_owned(),
             shelf_days: None,
             each: None,

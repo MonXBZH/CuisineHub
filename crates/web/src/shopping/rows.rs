@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use super::detail::Detail;
 use super::list::packs_text;
-use super::{SHOPPING, SHOPPING_AND_STOCK};
+use super::{SHOPPING, SHOPPING_AND_STOCK, Ui};
 use crate::api;
 use crate::data::Data;
 
@@ -42,26 +42,32 @@ pub fn Tick(
     }
 }
 
-/// Coche un produit : `amount` absent, le serveur achète ses conditionnements.
+/// Coche un produit : `amount` absent, le serveur achète ses conditionnements. Fait, la
+/// quantité réglée est oubliée.
 pub fn check_product(
     data: Data,
-    product: &ProductId,
+    ui: Ui,
+    product: ProductId,
     amount: Option<String>,
     failed: Box<dyn FnOnce()>,
 ) {
-    data.act_or(
-        api::post_done(
-            format!("/shopping/products/{product}/check"),
-            Some(CheckProduct { amount }),
-        ),
+    let path = format!("/shopping/products/{product}/check");
+    data.act_with(
+        api::post_done(path, Some(CheckProduct { amount })),
         SHOPPING_AND_STOCK,
-        failed,
+        move |done| match done {
+            Some(()) => ui.chosen.update(|chosen| {
+                chosen.remove(&product);
+            }),
+            None => failed(),
+        },
     );
 }
 
 /// Produit à acheter : case (achat par défaut), nom et quantité ; touché, le détail s'ouvre.
 #[component]
-pub fn ProductRow(data: Data, item: ToBuy, opened: RwSignal<Option<ProductId>>) -> impl IntoView {
+pub fn ProductRow(data: Data, item: ToBuy, ui: Ui) -> impl IntoView {
+    let opened = ui.opened;
     let product = item.product.clone();
     let is_open = {
         let product = product.clone();
@@ -81,7 +87,7 @@ pub fn ProductRow(data: Data, item: ToBuy, opened: RwSignal<Option<ProductId>>) 
     };
     let tick = {
         let product = product.clone();
-        move |data, failed| check_product(data, &product, None, failed)
+        move |data, failed| check_product(data, ui, product.clone(), None, failed)
     };
     let packs = packs_text(&item);
     let detail = item.clone();
@@ -99,7 +105,7 @@ pub fn ProductRow(data: Data, item: ToBuy, opened: RwSignal<Option<ProductId>>) 
                 <span class="dim">{packs}</span>
             </button>
         </div>
-        {move || is_open.get().then(|| view! { <Detail data item=detail.clone() /> })}
+        {move || is_open.get().then(|| view! { <Detail data item=detail.clone() ui /> })}
     }
 }
 

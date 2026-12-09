@@ -6,7 +6,7 @@
 //! dans l'unité du produit ; renvoyées déjà formatées (`Qty::display`).
 
 use chrono::NaiveDate;
-pub use cuisine_core::{Availability, CardId, ProductId, RecipeId, StepDirection, Unit};
+pub use cuisine_core::{Availability, CardId, ProductId, Qty, RecipeId, StepDirection, Unit};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Partie de l'état qui a changé, annoncée par l'événement SSE `changed` de `GET /api/events`.
@@ -65,6 +65,9 @@ pub struct ProductView {
     pub aisle: String,
     /// Conditionnement, formaté.
     pub pack: String,
+    /// Conditionnement exact dans l'unité de base, pour les calculs de l'écran (le texte
+    /// formaté est arrondi : 1 250 g s'affiche « 1,3 kg »).
+    pub pack_qty: Qty,
     /// Pas des −/+, formaté.
     pub step: String,
     /// Conservation en jours.

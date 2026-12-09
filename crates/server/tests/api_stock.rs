@@ -173,6 +173,17 @@ async fn created_product_then_two_kilos_shows_two_kilos() {
 }
 
 #[tokio::test]
+async fn product_view_gives_the_exact_pack_beside_its_rounded_text() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let body = json!({ "name": "Beurre", "unit": "g", "aisle": "Crèmerie", "pack": "1250 g" });
+    let (status, created) = call(&hub, &cookie, "POST", "/api/products", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["pack"], "1,3 kg");
+    assert_eq!(created["pack_qty"], json!(1250.0));
+}
+
+#[tokio::test]
 async fn kilos_on_a_millilitre_product_is_refused_and_stock_unchanged() {
     let hub = hub();
     let cookie = log_in(&hub, VISITOR).await;
