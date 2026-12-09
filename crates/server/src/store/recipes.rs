@@ -24,6 +24,8 @@ const MINUTES_MAX: u32 = 1440;
 const ITEMS_MAX: usize = 50;
 /// Longueur maximale d'une étape, en caractères.
 const STEP_MAX_CHARS: usize = 2000;
+/// Âge au-delà duquel une cuisson (qui n'est plus annulable) est effacée, en secondes (un jour).
+const COOK_EVENTS_KEEP_SECONDS: i64 = 86_400;
 /// Refus d'une annulation expirée ou déjà faite.
 const TOO_LATE: &str = "Trop tard pour annuler.";
 
@@ -55,6 +57,19 @@ pub fn checked_servings(servings: u32) -> Result<NonZeroU32, StoreError> {
                 "Le nombre de parts doit être entre 1 et {SERVINGS_MAX}."
             ))
         })
+}
+
+/// Nombre d'ingrédients et d'étapes vérifié (50 au plus chacun), avant toute autre lecture.
+///
+/// # Errors
+/// [`StoreError::Invalid`] au-delà.
+pub fn checked_counts(ingredients: usize, steps: usize) -> Result<(), StoreError> {
+    if ingredients > ITEMS_MAX || steps > ITEMS_MAX {
+        return Err(StoreError::Invalid(format!(
+            "Une recette a au plus {ITEMS_MAX} ingrédients et {ITEMS_MAX} étapes."
+        )));
+    }
+    Ok(())
 }
 
 /// Crée une recette ; identifiant `r-` suivi de 8 chiffres hexadécimaux aléatoires.
@@ -151,7 +166,7 @@ struct RemovedItem {
 
 /// Cuisine `servings` parts, dans la transaction de l'appelant : retire du stock ce qui est
 /// consommé (jamais sous zéro), retire le plus ancien lot en attente de la recette dans les
-/// courses et mémorise les deux ; renvoie l'identifiant de la cuisson, pour l'annuler.
+/// courses et mémorise les deux (les cuissons de plus d'un jour sont effacées) ; renvoie l'identifiant de la cuisson, pour l'annuler.
 ///
 /// # Errors
 /// [`StoreError::NotFound`] si la recette n'existe pas, [`StoreError::Db`] sinon.
@@ -162,6 +177,10 @@ pub fn cook(
     now: i64,
 ) -> Result<i64, StoreError> {
     let recipe = load(tx, id)?;
+    tx.execute(
+        "DELETE FROM cook_events WHERE created_at < ?1",
+        [now.saturating_sub(COOK_EVENTS_KEEP_SECONDS)],
+    )?;
     let removed: Vec<(String, u64)> = stock::cook(tx, &recipe, servings)?
         .into_iter()
         .map(|(product, qty)| (product.as_str().to_owned(), qty.hundredths()))
@@ -210,7 +229,9 @@ pub fn undo(
         )
         .optional()?
         .ok_or(StoreError::NotFound)?;
-    if undone || now.saturating_sub(created_at) > i64::from(UNDO_SECONDS) {
+    // Un écart négatif (horloge reculée) n'ouvre pas une annulation tardive.
+    let age = now.saturating_sub(created_at);
+    if undone || !(0..=i64::from(UNDO_SECONDS)).contains(&age) {
         return Err(StoreError::Conflict(TOO_LATE.to_owned()));
     }
     let removed: Vec<(String, u64)> = parse(&removed, 1)?;
@@ -334,11 +355,7 @@ fn checked(new: &NewRecipe) -> Result<NewRecipe, StoreError> {
             "La durée doit être entre 0 et {MINUTES_MAX} minutes."
         )));
     }
-    if new.ingredients.len() > ITEMS_MAX || new.steps.len() > ITEMS_MAX {
-        return Err(StoreError::Invalid(format!(
-            "Une recette a au plus {ITEMS_MAX} ingrédients et {ITEMS_MAX} étapes."
-        )));
-    }
+    checked_counts(new.ingredients.len(), new.steps.len())?;
     let ingredients = new
         .ingredients
         .iter()

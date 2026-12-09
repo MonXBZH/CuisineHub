@@ -68,21 +68,15 @@ impl From<rusqlite::Error> for ApiError {
     }
 }
 
-/// Caractères de la saisie repris au plus dans un message d'erreur.
-const ECHO_MAX_CHARS: usize = 10;
-
 impl From<AmountError> for ApiError {
     fn from(err: AmountError) -> Self {
-        let err = match err {
-            // La réponse ne renvoie qu'un début de saisie, jamais un texte arbitraire entier.
-            AmountError::UnknownUnit(unit) if unit.chars().count() > ECHO_MAX_CHARS => {
-                let mut start: String = unit.chars().take(ECHO_MAX_CHARS).collect();
-                start.push('…');
-                AmountError::UnknownUnit(start)
-            }
-            other => other,
-        };
-        Self::Invalid(err.to_string())
+        match err {
+            // Message fixe : la réponse ne renvoie jamais la saisie.
+            AmountError::UnknownUnit(_) => Self::Invalid(
+                "Unité inconnue. Unités acceptées : g, kg, ml, cl, L, pièces.".to_owned(),
+            ),
+            other => Self::Invalid(other.to_string()),
+        }
     }
 }
 

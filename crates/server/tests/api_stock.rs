@@ -671,7 +671,7 @@ async fn stream_ends_when_its_session_is_revoked() {
 }
 
 #[tokio::test]
-async fn unknown_unit_is_not_echoed_in_full() {
+async fn unknown_unit_is_not_echoed() {
     let hub = hub();
     let cookie = log_in(&hub, VISITOR).await;
     let rice = create(&hub, &cookie, "Riz", "g").await;
@@ -685,8 +685,10 @@ async fn unknown_unit_is_not_echoed_in_full() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let message = body["error"].as_str().expect("message");
-    assert!(message.contains("abcdefghij…"), "{message}");
-    assert!(!message.contains("abcdefghijk"), "{message}");
+    assert_eq!(
+        message,
+        "Unité inconnue. Unités acceptées : g, kg, ml, cl, L, pièces."
+    );
 }
 
 #[tokio::test]

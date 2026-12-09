@@ -114,6 +114,7 @@ async fn recipe_routes_need_a_session() {
         ("GET", "/api/recipes"),
         ("POST", "/api/recipes"),
         ("GET", "/api/recipes/r-00000001"),
+        ("GET", "/api/recipes/r-00000001/input"),
         ("PUT", "/api/recipes/r-00000001"),
         ("DELETE", "/api/recipes/r-00000001"),
         ("POST", "/api/recipes/r-00000001/cook"),
@@ -419,4 +420,135 @@ async fn deleting_a_recipe_removes_its_pending_lines_and_keeps_bought_ones() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = call(&hub, &cookie, "DELETE", &uri, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn input_round_trips_exactly_what_was_entered() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let potatoes = product(&hub, &cookie, "Pommes de terre", "g").await;
+    let eggs = product(&hub, &cookie, "Œufs", "pc").await;
+    let entered = json!({
+        "title": "Gratin",
+        "servings": 6,
+        "minutes": 60,
+        "ingredients": [
+            { "product": potatoes, "amount": "1,25 kg" },
+            { "label": "Un demi-œuf", "product": eggs, "amount": "0,25" },
+            { "label": "1 pincée de sel" }
+        ],
+        "steps": ["Éplucher."]
+    });
+    let id = create_recipe(&hub, &cookie, entered).await;
+    let stored = |hub: &Hub| {
+        hub.db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT label, product_id, qty FROM recipe_ingredients ORDER BY position",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .expect("SQL")
+    };
+    let before = stored(&hub);
+
+    let uri = format!("/api/recipes/{id}/input");
+    let (status, input) = call(&hub, &cookie, "GET", &uri, None).await;
+
+    assert_eq!(status, StatusCode::OK, "{input}");
+    assert_eq!(input["title"], "Gratin");
+    assert_eq!(input["servings"], 6);
+    assert_eq!(input["minutes"], 60);
+    assert_eq!(input["steps"], json!(["Éplucher."]));
+    assert_eq!(
+        input["ingredients"][0],
+        json!({ "product": potatoes, "amount": "1250 g" })
+    );
+    assert_eq!(
+        input["ingredients"][1],
+        json!({ "label": "Un demi-œuf", "product": eggs, "amount": "0,25 pc" })
+    );
+    assert_eq!(
+        input["ingredients"][2],
+        json!({ "label": "1 pincée de sel" })
+    );
+    let (status, body) = call(
+        &hub,
+        &cookie,
+        "PUT",
+        &format!("/api/recipes/{id}"),
+        Some(input),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        stored(&hub),
+        before,
+        "rien ne change en repassant la saisie"
+    );
+    assert_eq!(before[0].0, None, "produit seul : pas de libellé");
+    assert_eq!(before[0].2, Some(125_000));
+}
+
+#[tokio::test]
+async fn undo_of_a_cook_dated_in_the_future_is_refused() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let potatoes = product(&hub, &cookie, "Pommes de terre", "g").await;
+    let id = create_recipe(&hub, &cookie, gratin(&potatoes)).await;
+    set_stock(&hub, &cookie, &potatoes, "1 kg").await;
+    let uri = format!("/api/recipes/{id}/cook");
+    let (_, cooked) = call(&hub, &cookie, "POST", &uri, Some(json!({ "servings": 6 }))).await;
+    // L'horloge a reculé depuis la cuisson : l'écart négatif n'ouvre pas une annulation tardive.
+    exec(
+        &hub,
+        "UPDATE cook_events SET created_at = created_at + 3600",
+    );
+
+    let undo = format!("/api/cook/{}/undo", cooked["undo"]);
+    let (status, body) = call(&hub, &cookie, "POST", &undo, None).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(stock_text(&hub, &cookie, &potatoes).await, "400 g");
+}
+
+#[tokio::test]
+async fn cooking_purges_cook_events_older_than_a_day() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let potatoes = product(&hub, &cookie, "Pommes de terre", "g").await;
+    let id = create_recipe(&hub, &cookie, gratin(&potatoes)).await;
+    let uri = format!("/api/recipes/{id}/cook");
+    let (_, old) = call(&hub, &cookie, "POST", &uri, Some(json!({ "servings": 6 }))).await;
+    let (_, recent) = call(&hub, &cookie, "POST", &uri, Some(json!({ "servings": 6 }))).await;
+    exec(
+        &hub,
+        &format!(
+            "UPDATE cook_events SET created_at = created_at - 86401 WHERE id = {};
+             UPDATE cook_events SET created_at = created_at - 3600 WHERE id = {};",
+            old["undo"], recent["undo"]
+        ),
+    );
+
+    let (status, _) = call(&hub, &cookie, "POST", &uri, Some(json!({ "servings": 6 }))).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM cook_events"), 2);
+    let late = format!("/api/cook/{}/undo", recent["undo"]);
+    let (status, body) = call(&hub, &cookie, "POST", &late, None).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "dans la journée : toujours 409"
+    );
+    assert_eq!(body["error"], "Trop tard pour annuler.");
 }

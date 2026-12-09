@@ -48,6 +48,7 @@ pub(crate) fn routes() -> Router<AppState> {
                 .put(recipes::update)
                 .delete(recipes::delete),
         )
+        .route("/recipes/{id}/input", get(recipes::input))
         .route("/recipes/{id}/cook", post(recipes::cook))
         .route("/cook/{undo}/undo", post(recipes::undo))
         .route("/events", get(events::stream))

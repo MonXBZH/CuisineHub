@@ -9,7 +9,9 @@ use cuisine_api::{
     Availability, CookRequest, Cooked, IngredientInput, IngredientView, RecipeId, RecipeInput,
     RecipeSummary, RecipeView, Topic,
 };
-use cuisine_core::{Catalog, Ingredient, Recipe, Stock, TrackedAmount, amount_for, normalize};
+use cuisine_core::{
+    Catalog, Ingredient, Qty, Recipe, Stock, TrackedAmount, Unit, amount_for, normalize,
+};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -17,7 +19,7 @@ use super::error::{ApiError, ApiJson, ApiPath, ApiQuery};
 use super::{read, today, write};
 use crate::AppState;
 use crate::auth::unix_now;
-use crate::store::recipes::{self, NewRecipe, UNDO_SECONDS, checked_servings};
+use crate::store::recipes::{self, NewRecipe, UNDO_SECONDS, checked_counts, checked_servings};
 use crate::store::{products, stock};
 
 /// Une cuisson change le stock et donc ce qui reste à acheter (et parfois le lot retiré).
@@ -64,6 +66,60 @@ pub(super) async fn get(
     read(&state, move |conn| view(conn, &id, servings))
         .await
         .map(Json)
+}
+
+/// `GET /api/recipes/{id}/input` : la saisie telle qu'enregistrée, pour la modifier ; la
+/// renvoyer telle quelle à `PUT` ne change rien (quantités exactes dans l'unité du produit).
+pub(super) async fn input(
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<RecipeId>,
+) -> Result<Json<RecipeInput>, ApiError> {
+    read(&state, move |conn| {
+        let recipe = recipes::load(conn, &id)?;
+        let catalog = products::catalog(conn)?;
+        let ingredients = recipe
+            .ingredients
+            .into_iter()
+            .map(|ingredient| {
+                let (product, amount) = match ingredient.tracked {
+                    Some(t) => {
+                        let unit = catalog.get(&t.product).ok_or(ApiError::NotFound)?.unit;
+                        (Some(t.product), Some(exact_amount(t.qty, unit)))
+                    }
+                    None => (None, None),
+                };
+                Ok(IngredientInput {
+                    label: ingredient.label,
+                    product,
+                    amount,
+                })
+            })
+            .collect::<Result<_, ApiError>>()?;
+        Ok(Json(RecipeInput {
+            title: recipe.title,
+            servings: recipe.servings.get(),
+            minutes: recipe.minutes,
+            ingredients,
+            steps: recipe.steps.into_iter().map(|s| s.text).collect(),
+        }))
+    })
+    .await
+}
+
+/// Quantité exacte dans l'unité de base (« 1250 g », « 0,25 pc »), relue à l'identique par
+/// `amount_for` ; l'affichage (`Qty::display`), lui, arrondit.
+fn exact_amount(qty: Qty, unit: Unit) -> String {
+    let suffix = match unit {
+        Unit::G => "g",
+        Unit::Ml => "ml",
+        Unit::Pc => "pc",
+    };
+    let (units, hundredths) = (qty.hundredths() / 100, qty.hundredths() % 100);
+    match hundredths {
+        0 => format!("{units} {suffix}"),
+        h if h % 10 == 0 => format!("{units},{} {suffix}", h / 10),
+        h => format!("{units},{h:02} {suffix}"),
+    }
 }
 
 /// `POST /api/recipes` : 201 avec la recette.
@@ -144,6 +200,7 @@ pub(super) async fn undo(
 
 /// Saisie lue : quantités des ingrédients suivis dans l'unité de leur produit.
 fn new_recipe(catalog: &Catalog, input: RecipeInput) -> Result<NewRecipe, ApiError> {
+    checked_counts(input.ingredients.len(), input.steps.len())?;
     let ingredients = input
         .ingredients
         .into_iter()
