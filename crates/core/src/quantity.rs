@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 use std::ops::{Add, AddAssign};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use thiserror::Error;
 
 /// Centièmes par unité.
 const SCALE: u64 = 100;
@@ -130,6 +131,18 @@ impl Qty {
         self.0.div_ceil(pack)
     }
 
+    /// Nombre exact dans l'unité de base (« 1500,25 ») : `amount_for` le relit sans arrondi,
+    /// contrairement à [`Qty::display`].
+    #[must_use]
+    pub fn exact_text(self) -> String {
+        let (units, hundredths) = (self.0 / SCALE, self.0 % SCALE);
+        match hundredths {
+            0 => units.to_string(),
+            h if h % 10 == 0 => format!("{units},{}", h / 10),
+            h => format!("{units},{h:02}"),
+        }
+    }
+
     /// Affichage lisible dans l'unité donnée : 1500 g → « 1,5 kg », 250 ml → « 25 cl ».
     #[must_use]
     pub const fn display(self, unit: Unit) -> QtyDisplay {
@@ -200,9 +213,176 @@ impl fmt::Display for QtyDisplay {
     }
 }
 
+/// Quantité saisie à la main, ramenée à l'unité de base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Amount {
+    /// Quantité dans l'unité de base.
+    pub qty: Qty,
+    /// Unité de base (g, ml ou pièce).
+    pub unit: Unit,
+}
+
+/// Saisie de quantité refusée.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum AmountError {
+    /// Rien n'a été saisi.
+    #[error("Saisissez une quantité.")]
+    Empty,
+    /// Le nombre n'est pas lisible.
+    #[error("Nombre illisible : écrivez par exemple « 1,5 kg ».")]
+    InvalidNumber,
+    /// L'unité n'existe pas.
+    #[error("Unité inconnue : « {0} ». Unités acceptées : g, kg, ml, cl, L, pièces.")]
+    UnknownUnit(String),
+    /// La quantité est nulle.
+    #[error("La quantité doit être supérieure à zéro.")]
+    Zero,
+    /// La quantité dépasse [`Qty::MAX`].
+    #[error("Quantité trop grande.")]
+    TooLarge,
+    /// L'unité saisie ne convient pas au produit.
+    #[error("Unité incompatible : ce produit se compte en {}.", unit_name(*expected))]
+    WrongUnit {
+        /// Unité de base du produit.
+        expected: Unit,
+    },
+}
+
+const fn unit_name(unit: Unit) -> &'static str {
+    match unit {
+        Unit::G => "grammes (g, kg)",
+        Unit::Ml => "millilitres (ml, cl, L)",
+        Unit::Pc => "pièces",
+    }
+}
+
+/// Lit « 1,5 kg » : quantité de base et unité si elle est écrite.
+fn parse_parts(text: &str) -> Result<(Qty, Option<Unit>), AmountError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(AmountError::Empty);
+    }
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.'))
+        .unwrap_or(text.len());
+    let (number, suffix) = text.split_at(split);
+    let value: f64 = number
+        .replace(',', ".")
+        .parse()
+        .map_err(|_| AmountError::InvalidNumber)?;
+    let suffix = suffix.trim().to_lowercase();
+    // « 1 000 g », « 1 1/2 » : un chiffre ou une fraction après le nombre n'est pas une unité.
+    if suffix.starts_with(|c: char| c.is_ascii_digit() || c == '/') {
+        return Err(AmountError::InvalidNumber);
+    }
+    // (facteur vers l'unité de base, unité)
+    let (factor, unit) = match suffix.as_str() {
+        "" => (1.0, None),
+        "g" => (1.0, Some(Unit::G)),
+        "kg" => (1000.0, Some(Unit::G)),
+        "ml" => (1.0, Some(Unit::Ml)),
+        "cl" => (10.0, Some(Unit::Ml)),
+        "l" => (1000.0, Some(Unit::Ml)),
+        "pc" | "pcs" | "pièce" | "pièces" | "piece" | "pieces" => (1.0, Some(Unit::Pc)),
+        _ => return Err(AmountError::UnknownUnit(suffix)),
+    };
+    let base = value * factor;
+    if base > MAX_UNITS_F64 {
+        return Err(AmountError::TooLarge);
+    }
+    let qty = Qty::from_f64(base).ok_or(AmountError::InvalidNumber)?;
+    if qty.is_zero() {
+        return Err(AmountError::Zero);
+    }
+    Ok((qty, unit))
+}
+
+/// Lit une quantité saisie (« 1,5 kg », « 25 cl », « 3 pièces ») ; un nombre seul compte en pièces.
+///
+/// # Errors
+/// [`AmountError`] si le texte est vide, illisible, nul, trop grand ou d'unité inconnue.
+pub fn parse_amount(text: &str) -> Result<Amount, AmountError> {
+    let (qty, unit) = parse_parts(text)?;
+    Ok(Amount {
+        qty,
+        unit: unit.unwrap_or(Unit::Pc),
+    })
+}
+
+/// Comme [`parse_amount`] pour un produit d'unité `unit` : un nombre seul est lu dans cette unité.
+///
+/// # Errors
+/// [`AmountError::WrongUnit`] si l'unité écrite est d'une autre famille, sinon voir [`parse_amount`].
+pub fn amount_for(text: &str, unit: Unit) -> Result<Qty, AmountError> {
+    match parse_parts(text)? {
+        (qty, None) => Ok(qty),
+        (qty, Some(u)) if u == unit => Ok(qty),
+        _ => Err(AmountError::WrongUnit { expected: unit }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn amount(text: &str) -> (u64, Unit) {
+        let a = parse_amount(text).expect("valide");
+        (a.qty.hundredths(), a.unit)
+    }
+
+    #[test]
+    fn parse_amount_reads_every_form() {
+        assert_eq!(amount("2 kg"), (200_000, Unit::G));
+        assert_eq!(amount("1,5 kg"), (150_000, Unit::G));
+        assert_eq!(amount("1.5kg"), (150_000, Unit::G));
+        assert_eq!(amount("500 g"), (50_000, Unit::G));
+        assert_eq!(amount("1 L"), (100_000, Unit::Ml));
+        assert_eq!(amount("1,5 l"), (150_000, Unit::Ml));
+        assert_eq!(amount("25 cl"), (25_000, Unit::Ml));
+        assert_eq!(amount("250 ml"), (25_000, Unit::Ml));
+        assert_eq!(amount("3"), (300, Unit::Pc));
+        assert_eq!(amount("3 pc"), (300, Unit::Pc));
+        assert_eq!(amount(" 3 pièces "), (300, Unit::Pc));
+    }
+
+    #[test]
+    fn parse_amount_rejects_bad_input() {
+        assert_eq!(parse_amount(""), Err(AmountError::Empty));
+        assert_eq!(parse_amount("  "), Err(AmountError::Empty));
+        assert_eq!(parse_amount("abc"), Err(AmountError::InvalidNumber));
+        assert_eq!(parse_amount("1.2.3 g"), Err(AmountError::InvalidNumber));
+        assert_eq!(parse_amount("-2 g"), Err(AmountError::InvalidNumber));
+        assert_eq!(parse_amount("0 g"), Err(AmountError::Zero));
+        assert_eq!(parse_amount("0,001 g"), Err(AmountError::Zero));
+        assert_eq!(
+            parse_amount("2 km"),
+            Err(AmountError::UnknownUnit("km".into()))
+        );
+        assert_eq!(parse_amount("2000000000 kg"), Err(AmountError::TooLarge));
+        assert!(AmountError::Zero.to_string().contains("zéro"));
+    }
+
+    #[test]
+    fn parse_amount_reports_misplaced_digits_as_invalid_number() {
+        assert_eq!(parse_amount("1 000 g"), Err(AmountError::InvalidNumber));
+        assert_eq!(parse_amount("1 1/2"), Err(AmountError::InvalidNumber));
+        assert_eq!(parse_amount("1/2 kg"), Err(AmountError::InvalidNumber));
+    }
+
+    #[test]
+    fn amount_for_reads_bare_number_in_product_unit() {
+        assert_eq!(amount_for("250", Unit::G), Ok(Qty::units(250)));
+        assert_eq!(amount_for("2 kg", Unit::G), Ok(Qty::units(2000)));
+        assert_eq!(amount_for("3", Unit::Pc), Ok(Qty::units(3)));
+        assert_eq!(
+            amount_for("2 kg", Unit::Ml),
+            Err(AmountError::WrongUnit { expected: Unit::Ml })
+        );
+        assert_eq!(
+            amount_for("3 pc", Unit::G),
+            Err(AmountError::WrongUnit { expected: Unit::G })
+        );
+    }
 
     fn nz(n: u32) -> NonZeroU32 {
         NonZeroU32::new(n).expect("non nul")
@@ -262,6 +442,20 @@ mod tests {
             Qty::from_hundredths(150).display(Unit::Pc).to_string(),
             "1,5"
         );
+    }
+
+    #[test]
+    fn exact_text_keeps_every_hundredth_and_reads_back() {
+        let exact = |h: u64| Qty::from_hundredths(h).exact_text();
+        assert_eq!(exact(125_000), "1250");
+        assert_eq!(exact(150), "1,5");
+        assert_eq!(exact(150_025), "1500,25");
+        assert_eq!(exact(5), "0,05");
+        assert_eq!(exact(0), "0");
+        for h in [1, 25, 150_025, Qty::MAX.hundredths()] {
+            let qty = Qty::from_hundredths(h);
+            assert_eq!(amount_for(&qty.exact_text(), Unit::G), Ok(qty));
+        }
     }
 
     #[test]

@@ -8,6 +8,26 @@ use crate::ids::ProductId;
 use crate::quantity::{Qty, Unit};
 use crate::text::{normalize, significant_words};
 
+/// Rayons, dans l'ordre du parcours en magasin ; sert à valider et à trier.
+pub const AISLES: [&str; 10] = [
+    "Fruits et légumes",
+    "Viandes et poissons",
+    "Crèmerie",
+    "Boulangerie",
+    "Épicerie",
+    "Surgelés",
+    "Boissons",
+    "Hygiène et entretien",
+    "Animaux",
+    "Autre",
+];
+
+/// Vrai si `label` est exactement un des [`AISLES`].
+#[must_use]
+pub fn is_aisle(label: &str) -> bool {
+    AISLES.contains(&label)
+}
+
 /// Produit du catalogue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Product {
@@ -92,5 +112,18 @@ impl Catalog {
 impl FromIterator<(ProductId, Product)> for Catalog {
     fn from_iter<I: IntoIterator<Item = (ProductId, Product)>>(iter: I) -> Self {
         Self(iter.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_aisle_is_exact() {
+        assert!(is_aisle("Crèmerie"));
+        assert!(is_aisle("Autre"));
+        assert!(!is_aisle("crèmerie"));
+        assert!(!is_aisle(""));
     }
 }

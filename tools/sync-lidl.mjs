@@ -60,7 +60,9 @@ cache.lang = lang; cache.synced = new Date().toISOString();
 fs.mkdirSync(path.dirname(CACHE), { recursive: true });
 fs.writeFileSync(CACHE, JSON.stringify(cache));
 const all = Object.values(cache.recipes);
-fs.writeFileSync(OUT, `// Généré par tools/sync-lidl.mjs le ${cache.synced} : ne pas modifier.\nwindow.LIDL_SYNC = ${JSON.stringify({ at: cache.synced, total: listed.length })};\nwindow.LIDL_RECIPES = ${JSON.stringify(all)};\n`);
+// Les « < » partent en \u003c : une recette contenant « </script> » ne peut pas clore le script qui l'inclut.
+const js = v => JSON.stringify(v).replaceAll('<', '\\u003c');
+fs.writeFileSync(OUT, `// Généré par tools/sync-lidl.mjs le ${cache.synced} : ne pas modifier.\nwindow.LIDL_SYNC = ${js({ at: cache.synced, total: listed.length })};\nwindow.LIDL_RECIPES = ${js(all)};\n`);
 
 // 3. Bilan : compatibilité avec les règles du robot et suivi des ingrédients.
 const issues = {}; let machineSteps = 0, ingr = 0, tracked = 0;

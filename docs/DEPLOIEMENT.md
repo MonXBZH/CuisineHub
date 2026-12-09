@@ -1,6 +1,6 @@
 # CuisineHub — déploiement et cycle de développement
 
-Le hub tourne dans un seul conteneur : le serveur Rust (API et, bientôt, l'interface), avec sa base SQLite dans le
+Le hub tourne dans un seul conteneur : le serveur Rust (API et interface), avec sa base SQLite dans le
 volume `cuisinehub-data`. Images pour **amd64** et **arm64** (Raspberry Pi 4).
 
 ```
@@ -28,7 +28,9 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 | `CUISINEHUB_TRUSTED_PROXY` | IP exacte de NPM Plus vue par le conteneur (§4) | absente : connexion en local seulement |
 | `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `127.0.0.1` (fermé : à ouvrir sur l'IP interne que NPM Plus joint) |
 | `CUISINEHUB_PORT` | port publié sur l'hôte (le conteneur garde 8080) | `8080` |
-| `TZ` | fuseau du foyer : péremptions et planning au jour local | `Europe/Paris` |
+| `CUISINEHUB_TZ` | fuseau du foyer, nom IANA : définit « aujourd'hui » et la date de péremption ; un nom inconnu empêche le démarrage | `Europe/Paris` |
+| `CUISINEHUB_WEB_DIR` | dossier des fichiers de l'écran construits par `trunk` ; l'image les contient déjà, à ne poser que pour un écran construit à part ; sans `index.html`, avertissement et page « Connecté » minimale ; refusé s'il contient la base | `/app/web` s'il existe |
+| `TZ` | fuseau du conteneur | `Europe/Paris` |
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) ; même à `error` ou `off`, le mot de passe généré au premier lancement est écrit sur la sortie d'erreur | `info` |
 | `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `<version>-dev` |
 
@@ -56,8 +58,7 @@ construites par GitHub et publiées sur son registre (ghcr.io) :
 
 1. À chaque push sur `main`, le workflow `.github/workflows/images.yml` lance les tests puis publie
    `ghcr.io/monxbzh/cuisinehub` (tags `latest`, `sha-xxxxxxx`, et `1.2.0` pour un tag git `v1.2.0`), pour amd64 et arm64.
-2. Le dépôt étant privé, l'image l'est aussi : créer un jeton GitHub avec le droit `read:packages`, puis dans
-   Portainer → Registries → Add registry → Custom : URL `ghcr.io`, identifiant GitHub, le jeton comme mot de passe.
+2. Le dépôt et l'image sont publics : l'image se tire sans identifiants (aucun registre à déclarer dans Portainer).
 3. Portainer → Stacks → Add stack → Web editor : coller `docker-compose.portainer.yml` (ou Repository : ce dépôt,
    branche `main`, même fichier), puis dans « Environment variables » :
 
@@ -65,7 +66,7 @@ construites par GitHub et publiées sur son registre (ghcr.io) :
    |---|---|
    | `CUISINEHUB_IMAGE` | `ghcr.io/monxbzh/cuisinehub` (défaut) |
    | `CUISINEHUB_TAG` | `latest`, ou une version figée (`1.2.0`, `sha-xxxxxxx`) pour maîtriser les mises à jour |
-   | `CUISINEHUB_USER`, `CUISINEHUB_PASSWORD_HASH`, `CUISINEHUB_TRUSTED_PROXY`, `CUISINEHUB_BIND`, `CUISINEHUB_PORT`, `TZ`, `RUST_LOG` | comme dans le tableau ci-dessus ; empreinte : voir §3 |
+   | `CUISINEHUB_USER`, `CUISINEHUB_PASSWORD_HASH`, `CUISINEHUB_TRUSTED_PROXY`, `CUISINEHUB_BIND`, `CUISINEHUB_PORT`, `CUISINEHUB_TZ`, `TZ`, `RUST_LOG` | comme dans le tableau ci-dessus ; empreinte : voir §3 |
 
 4. **Mise à jour** : régler `CUISINEHUB_TAG` sur la nouvelle version, puis « Update the stack » en cochant
    « Re-pull image ». Le volume est conservé ; Portainer le préfixe du nom de la stack : `<stack>_cuisinehub-data`
@@ -87,8 +88,7 @@ Un seul compte pour le foyer, posé par variables d'environnement.
    rotation du journal. Ensuite, pose ta propre empreinte (points 1 et 2) ou accepte ce risque.
    **Mot de passe oublié** : `docker compose run --rm cuisinehub reset-password` (efface le mot de passe généré, sur le
    même volume `/data`). Sous Portainer, la console d'un conteneur arrêté n'existe pas (image sans shell) : arrête la
-   stack, puis, sur la machine Docker (après `docker login ghcr.io` : l'image est privée),
-   `docker run --rm -v <stack>_cuisinehub-data:/data ghcr.io/monxbzh/cuisinehub reset-password`. Redémarre ensuite : un
+   stack, puis, sur la machine Docker `docker run --rm -v <stack>_cuisinehub-data:/data ghcr.io/monxbzh/cuisinehub reset-password`. Redémarre ensuite : un
    nouveau mot de passe est généré et affiché, et tous les appareils sont déconnectés. La commande refuse une base
    absente (« base introuvable ») et reste sans effet tant que `CUISINEHUB_PASSWORD_HASH` ou `CUISINEHUB_PASSWORD` est posé.
    **Poser ou retirer une variable change le mot de passe** : dès que `CUISINEHUB_PASSWORD_HASH` ou
@@ -99,8 +99,7 @@ Un seul compte pour le foyer, posé par variables d'environnement.
    ```sh
    docker run --rm -it ghcr.io/monxbzh/cuisinehub hash-password
    ```
-   L'image est privée : `docker login ghcr.io` d'abord, ou sans image tirée :
-   `docker compose run --rm cuisinehub hash-password`.
+   Ou, sans tirer l'image à part : `docker compose run --rm cuisinehub hash-password`.
    Elle imprime une ligne `$argon2id$v=19$m=…,t=…,p=…$sel$empreinte`.
    **Le mot de passe fait 12 caractères au minimum** : `hash-password` et le mode clair le refusent en dessous. Une
    empreinte fournie directement ne peut pas être vérifiée (le serveur n'en connaît pas le mot de passe) : la
@@ -133,6 +132,16 @@ Un seul compte pour le foyer, posé par variables d'environnement.
 En mode généré : `reset-password` (voir le point 0), puis redémarrer. Sinon, changer le mot de passe : générer une nouvelle empreinte (point 1), la poser dans `CUISINEHUB_PASSWORD_HASH` et
 redéployer. Toutes les sessions sont effacées au démarrage : l'appareil perdu, comme tous les autres, est déconnecté.
 
+### Ce que l'on voit après la connexion
+
+L'écran compte trois onglets (navigation latérale sur l'écran du Pi, barre du bas sur téléphone) :
+
+- **Stock** : les produits par rayon, avec recherche, ajout, boutons − / +, correction directe, minimum et péremption facultatifs.
+- **Recettes** : saisie à la main, nombre de parts réglable, faisabilité avec le stock actuel, « Ajouter aux courses » et « J'ai cuisiné » (annulable un court instant).
+- **Courses** : « À acheter » et « Acheté » ; cocher un article lié à un produit l'ajoute au stock. Les ajouts libres sont possibles.
+
+Les modifications apparaissent sans recharger sur les autres écrans connectés. La sauvegarde reste celle du volume `/data` (§2).
+
 ## 4. NPM Plus (reverse proxy HTTPS)
 
 1. **Proxy Host** : domaine du hub, schéma `http`, hôte = `CUISINEHUB_BIND`, port = `CUISINEHUB_PORT`.
@@ -159,7 +168,14 @@ redéployer. Toutes les sessions sont effacées au démarrage : l'appareil perdu
 
    Dans tous les cas, NPM doit transmettre l'hôte avec le port si HTTPS n'est pas sur 443 (en-tête
    `Host: domaine:port`), sinon `Origin` ≠ `https://Host` et la connexion répond 403.
-5. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
+5. **Mises à jour en direct (SSE, `/api/events`)** : chaque écran garde un flux ouvert pour être prévenu des
+   changements. Le serveur envoie `X-Accel-Buffering: no`, si bien que nginx (NPM Plus) ne retient pas les
+   événements : rien à régler pour cela. En revanche, le **délai de lecture du proxy doit dépasser les 15 s**
+   entre deux messages de maintien du serveur (le défaut nginx, `proxy_read_timeout 60s`, convient ; ne pas le
+   baisser sous 15 s dans l'onglet « Advanced »), sinon le flux est coupé et rouvert sans cesse. Côté serveur,
+   les en-têtes d'une requête doivent arriver en 10 s au plus (connexion fermée sinon) ; 64 flux au plus en même
+   temps (503 au-delà).
+6. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
    - laisser la variable vide, se connecter une fois via NPM Plus, puis lire le journal : la ligne `warn`
      « connexion refusée : ni proxy HTTPS ni local » porte `ip=<adresse du pair>` : c'est l'adresse à poser, **sauf
      si c'est une passerelle Docker `172.x.0.1`** (voir l'interdiction au point 4) ;
@@ -193,16 +209,28 @@ On ne pousse jamais directement sur `main` : tout passe par `dev`, et `main` ne 
    Mettre `CUISINEHUB_TAG` sur la nouvelle version, puis « Update the stack » en re-téléchargeant l'image.
 5. **Après une fusion**, remettre `dev` à niveau : `git switch dev && git merge main && git push`.
 
-**Protection de `main`** : les règles de branche de GitHub demandent GitHub Pro pour un dépôt privé. En attendant,
-des hooks versionnés refusent tout commit sur `main` et tout push vers `main` ; à activer une fois par clone :
+**`main` est la branche par défaut du dépôt**, et ne sert qu'aux fusions, aux tags et aux releases. Ce n'est pas
+cosmétique : `images.yml` pose le tag d'image `latest` avec `{{is_default_branch}}`, qui ne vaut vrai que sur la
+branche par défaut.
+
+**Protection de `main`** : deux garde-fous, l'un local, l'autre sur GitHub.
+
+Des hooks versionnés refusent tout commit sur `main` et tout push vers `main` ; à activer une fois par clone :
 
 ```sh
 git config core.hooksPath .githooks
 ```
 
-Avec GitHub Pro (Settings → Rules → Rulesets → New branch ruleset, cible « Include default branch », Active) :
-interdire la suppression et le force push, exiger une pull request (0 approbation), exiger le statut `tests`
-(il n'apparaît dans la liste qu'après une première exécution du workflow `ci`), fusion autorisée : « Merge » seulement.
+Sur GitHub (le dépôt est public : les règles de branche n'y demandent aucun abonnement), Settings → Rules →
+Rulesets → New branch ruleset, Active, cible « Include by name » → `main` — nommer la branche plutôt que
+« Include default branch », pour que la règle ne suive pas un changement de branche par défaut :
+interdire la suppression et le force push, exiger une pull request (0 approbation), exiger les statuts `tests` et
+`screen build` (ils n'apparaissent dans la liste qu'après une première exécution du workflow `ci`), fusion
+autorisée : « Merge » seulement, et laisser la « Bypass list » vide — sinon un administrateur du dépôt peut
+encore pousser directement sur `main`.
+
+Un second ruleset, de type tag, cible `v*` avec « Restrict updates » et « Restrict deletions » : un tag publié ne
+peut plus être déplacé, donc l'image et le `git describe` d'une release restent ce qu'ils étaient.
 
 ## 6. Tests en local
 

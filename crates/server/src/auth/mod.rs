@@ -25,5 +25,7 @@ pub use sessions::{
     prepare_sessions, purge_expired, reset_if_credentials_changed, revoke, validate,
 };
 
+pub(crate) use guard::session_token;
 pub use guard::unix_now;
+pub(crate) use routes::security_headers;
 pub use routes::{AuthState, routes};

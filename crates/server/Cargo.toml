@@ -13,14 +13,24 @@ workspace = true
 anyhow = "1.0.105"
 argon2 = "0.6"
 axum = "0.8.9"
+chrono = { version = "0.4.45", default-features = false }
+cuisine-api = { path = "../api" }
+cuisine-core = { path = "../core" }
+futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4"
+hyper = { version = "1.12.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["http1", "server-graceful", "service", "tokio"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 rpassword = "7.5"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "fallible_uint"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11"
 subtle = "2.6"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "time"] }
+tower = { version = "0.5.3", features = ["limit", "util"] }
+tower-http = { version = "0.7.1", features = ["fs"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zeroize = "1"
@@ -28,4 +38,4 @@ zeroize = "1"
 [dev-dependencies]
 http-body-util = "0.1.5"
 tempfile = "3.27.0"
-tower = { version = "0.5.3", features = ["util"] }
+tokio = { version = "1.54.1", features = ["io-util", "test-util"] }

@@ -13,6 +13,8 @@ services:
     environment:
       # Fuseau du foyer : les dates de péremption et le planning suivent le jour local.
       TZ: ${TZ:-Europe/Paris}
+      # Fuseau (nom IANA) du « aujourd'hui » du foyer et de la date de péremption : voir docs/DEPLOIEMENT.md.
+      CUISINEHUB_TZ: ${CUISINEHUB_TZ:-Europe/Paris}
       RUST_LOG: ${RUST_LOG:-info}
       # Compte et reverse proxy : voir docs/DEPLOIEMENT.md. Aucune valeur par défaut pour les secrets.
       CUISINEHUB_USER: ${CUISINEHUB_USER:-}

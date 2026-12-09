@@ -22,11 +22,12 @@ mod planning;
 mod quantity;
 mod receipt;
 mod recipe;
+mod shopping;
 mod stock;
 mod text;
 
 pub use cards::{DuplicateCard, OnDuplicate, QuickCard, QuickCards, StepDirection, card_step};
-pub use catalog::{Catalog, Product};
+pub use catalog::{AISLES, Catalog, Product, is_aisle};
 pub use feasibility::{Availability, Feasibility, NeedStatus, check};
 pub use ids::{CardId, PlanEntryId, ProductId, RecipeId, TicketId};
 pub use machine::{
@@ -35,7 +36,7 @@ pub use machine::{
 pub use planning::{
     ExtraItem, NeedUse, PlanEntry, PlannedNeed, ShoppingItem, Slot, allocate, plan_needs, shopping,
 };
-pub use quantity::{Qty, QtyDisplay, Unit};
+pub use quantity::{Amount, AmountError, Qty, QtyDisplay, Unit, amount_for, parse_amount};
 pub use receipt::{
     Aliases, ImportOutcome, ImportedTickets, LabelMatch, ReviewLine, ReviewedLine, Ticket,
     TicketLine, import_ticket, match_label, parse_ticket, qty_from_label,
@@ -43,5 +44,6 @@ pub use receipt::{
 pub use recipe::{
     Ingredient, Need, Provenance, Recipe, Recipes, Source, Step, TrackedAmount, Visibility,
 };
+pub use shopping::{ListEntry, NeedSource, PendingNeed, shopping_list};
 pub use stock::{Stock, StockEntry};
 pub use text::normalize;

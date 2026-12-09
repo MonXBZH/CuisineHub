@@ -2,21 +2,24 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use axum::Form;
 use axum::Router;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::middleware::{from_fn_with_state, map_response};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
+use tower_http::services::ServeDir;
 use zeroize::Zeroizing;
 
+use super::client::first_time;
 use super::guard::{COOKIE_NAME, blocking_outcome, require_session, session_token, unix_now};
-use super::pages::{home_page, login_page};
+use super::pages::{home_page, login_page, login_sheet};
 use super::{
     ClientInfo, Credentials, Limiter, Refusal, SessionToken, TrustedProxy, client_info,
     create_replacing, may_log_in, purge_expired, revoke, safe_next, same_origin,
@@ -26,7 +29,11 @@ use crate::{AppState, Config};
 const LOGIN_BODY_LIMIT: usize = 4096;
 const COOKIE_MAX_AGE_SECS: i64 = 7_776_000;
 const COOKIE_ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
-const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+/// Fichiers à empreinte de `trunk` : leur nom change avec leur contenu. `private` : servis
+/// derrière la session, aucun cache partagé ne doit les garder.
+const IMMUTABLE: &str = "private, max-age=31536000, immutable";
+static WARNED_INDEX_UNREADABLE: AtomicBool = AtomicBool::new(false);
 const BAD_LOGIN: &str = "Identifiant ou mot de passe incorrect";
 
 /// État d'authentification partagé par les requêtes.
@@ -56,7 +63,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
     let protected = Router::new()
         .route("/", get(home))
         .route("/logout", post(logout))
-        .fallback(|| async { StatusCode::NOT_FOUND })
+        .nest("/api", crate::api::routes());
+    let protected = with_screen_files(protected, state.web_dir.as_deref())
         .layer(from_fn_with_state(state.clone(), require_session));
     Router::new()
         .route(
@@ -65,13 +73,33 @@ pub fn routes(state: &AppState) -> Router<AppState> {
                 .post(login_submit)
                 .layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT)),
         )
+        // Feuille de la page de connexion, publique : la CSP refuse tout style en ligne.
+        .route("/login.css", get(login_sheet))
         .merge(protected)
-        .layer(map_response(security_headers))
 }
 
-async fn security_headers(mut response: Response) -> Response {
+/// Fichiers de l'écran en repli des routes de `router` (404 sans dossier).
+fn with_screen_files<S: Clone + Send + Sync + 'static>(
+    router: Router<S>,
+    web_dir: Option<&std::path::Path>,
+) -> Router<S> {
+    match web_dir {
+        // Le cache long ne s'applique qu'aux fichiers, jamais aux routes (`/api/…`).
+        Some(dir) => router.fallback_service(
+            Router::new()
+                .fallback_service(ServeDir::new(dir).append_index_html_on_directories(false))
+                .layer(from_fn(long_cache_for_hashed)),
+        ),
+        None => router.fallback(|| async { StatusCode::NOT_FOUND }),
+    }
+}
+
+/// En-têtes de sécurité de toute réponse (posés au plus haut de l'application, voir `app_until`).
+pub(crate) async fn security_headers(mut response: Response) -> Response {
     let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Seuls les fichiers à empreinte posent leur propre cache (voir `long_cache_for_hashed`).
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CSP),
@@ -84,11 +112,52 @@ async fn security_headers(mut response: Response) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    h.insert(
+        "permissions-policy",
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    h.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
     response
 }
 
-async fn home() -> Html<String> {
+/// L'écran (`index.html` de `trunk`) s'il est installé, sinon la page « Connecté ».
+async fn home(State(state): State<AppState>) -> Html<String> {
+    if let Some(dir) = &state.web_dir {
+        match tokio::fs::read_to_string(dir.join("index.html")).await {
+            Ok(index) => return Html(index),
+            // Vérifié au démarrage : une disparition ensuite n'est signalée qu'une fois.
+            Err(err) if first_time(&WARNED_INDEX_UNREADABLE) => {
+                tracing::warn!(error = %err, "index.html de l'écran illisible (les suivantes en debug)");
+            }
+            Err(err) => tracing::debug!(error = %err, "index.html de l'écran illisible"),
+        }
+    }
     home_page()
+}
+
+/// Nom produit par `trunk` avec empreinte : `nom-<hex>.ext` ou `nom-<hex>_bg.wasm`.
+fn is_hashed(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or_default();
+    let stem = file.split('.').next().unwrap_or_default();
+    let stem = stem.strip_suffix("_bg").unwrap_or(stem);
+    stem.rsplit_once('-').is_some_and(|(name, hash)| {
+        !name.is_empty() && hash.len() >= 6 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// Cache long pour les fichiers à empreinte servis avec succès ; le reste garde `no-store`.
+async fn long_cache_for_hashed(req: Request, next: Next) -> Response {
+    let hashed = is_hashed(req.uri().path());
+    let mut response = next.run(req).await;
+    if hashed && response.status() == StatusCode::OK {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE));
+    }
+    response
 }
 
 #[derive(Deserialize)]
@@ -262,6 +331,58 @@ mod tests {
         })
         .expect("configuration");
         Arc::new(AuthState::new(&config, Vec::new()))
+    }
+
+    #[test]
+    fn hashed_names_are_trunk_outputs_only() {
+        for hashed in [
+            "/app-abc123.wasm",
+            "/cuisine-web-9f86d081884c7d65.js",
+            "/cuisine-web-9f86d081884c7d65_bg.wasm",
+            "/style-0123456789abcdef.css",
+        ] {
+            assert!(is_hashed(hashed), "{hashed}");
+        }
+        for plain in [
+            "/",
+            "/index.html",
+            "/start.js",
+            "/cuisine-web.js",
+            "/-abcdef.js",
+            "/app-abc12.wasm",
+            "/app-abcxyz.wasm",
+        ] {
+            assert!(!is_hashed(plain), "{plain}");
+        }
+    }
+
+    #[tokio::test]
+    async fn long_cache_only_for_screen_files() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().expect("dossier");
+        std::fs::write(dir.path().join("app-abc123.wasm"), b"\0asm").expect("wasm");
+        let router = with_screen_files(
+            Router::new().route("/api/export-abc123", get(|| async { "ok" })),
+            Some(dir.path()),
+        );
+        let cache_of = |uri: &'static str| {
+            let router = router.clone();
+            async move {
+                let response = router
+                    .oneshot(Request::get(uri).body(Body::empty()).expect("requête"))
+                    .await
+                    .expect("réponse");
+                assert_eq!(response.status(), StatusCode::OK, "{uri}");
+                response.headers().get(header::CACHE_CONTROL).cloned()
+            }
+        };
+        assert_eq!(cache_of("/api/export-abc123").await, None);
+        assert_eq!(
+            cache_of("/app-abc123.wasm").await,
+            Some(HeaderValue::from_static(IMMUTABLE))
+        );
     }
 
     #[tokio::test]

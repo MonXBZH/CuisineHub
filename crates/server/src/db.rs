@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 use crate::schema;
@@ -77,7 +77,7 @@ impl Database {
     /// # Errors
     /// Si la requête échoue.
     pub fn ping(&self) -> Result<()> {
-        self.lock()?
+        self.lock()
             .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
             .context("la base ne répond pas")?;
         Ok(())
@@ -88,7 +88,7 @@ impl Database {
     /// # Errors
     /// Si la requête échoue.
     pub fn journal_mode(&self) -> Result<String> {
-        self.lock()?
+        self.lock()
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .context("lecture du mode de journalisation")
     }
@@ -96,15 +96,26 @@ impl Database {
     /// Exécute `f` avec la connexion verrouillée.
     ///
     /// # Errors
-    /// Si le verrou est empoisonné ou si `f` échoue.
+    /// Si `f` échoue.
     pub fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
-        f(&mut *self.lock()?)
+        f(&mut self.lock())
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.conn
-            .lock()
-            .map_err(|_| anyhow!("connexion à la base inutilisable (verrou empoisonné)"))
+    /// Connexion verrouillée. Un verrou empoisonné (panique pendant un accès) est repris : la
+    /// `Transaction` en cours a été annulée en se détruisant, et une transaction restée ouverte
+    /// autrement est annulée ici.
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|poisoned| {
+            tracing::warn!("connexion à la base reprise après une panique");
+            self.conn.clear_poison();
+            let conn = poisoned.into_inner();
+            if !conn.is_autocommit()
+                && let Err(err) = conn.execute_batch("ROLLBACK")
+            {
+                tracing::error!(error = %err, "annulation de la transaction interrompue impossible");
+            }
+            conn
+        })
     }
 }
 
@@ -115,6 +126,31 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+
+    #[test]
+    fn a_panic_holding_the_connection_does_not_disable_the_database() {
+        let dir = tempfile::tempdir().expect("dossier");
+        let db = Database::open(&dir.path().join("cuisinehub.db")).expect("base");
+        let poisoner = db.clone();
+        let panicked = std::thread::spawn(move || {
+            poisoner.with_conn(|conn| -> Result<()> {
+                let tx = conn.transaction()?;
+                tx.execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);")?;
+                panic!("panique au milieu d'une transaction");
+            })
+        })
+        .join();
+        assert!(panicked.is_err(), "le fil a paniqué");
+        db.ping().expect("la base répond encore");
+        let missing = db.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 't'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?)
+        });
+        assert_eq!(missing.expect("lecture"), 0, "la transaction a été annulée");
+    }
 
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path)

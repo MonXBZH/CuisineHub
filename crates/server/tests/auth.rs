@@ -1,135 +1,14 @@
 //! Connexion, sessions et protection des routes, sur l'application axum complète.
 
-use std::net::SocketAddr;
-use std::sync::OnceLock;
+mod common;
 
-use axum::Router;
 use axum::body::Body;
-use axum::extract::connect_info::MockConnectInfo;
-use axum::http::{HeaderMap, Request, Response, StatusCode, header};
-use cuisinehub_server::{Config, Database, app};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
-
-const USER: &str = "famille";
-const PASSWORD: &str = "pot-au-feu-2026";
-const COOKIE_NAME: &str = "__Host-cuisinehub_session";
-const HOST: &str = "hub.example";
-
-/// Compte de test : le hachage argon2 n'est calculé qu'une fois.
-fn config() -> &'static Config {
-    static CONFIG: OnceLock<Config> = OnceLock::new();
-    CONFIG.get_or_init(|| {
-        Config::from_lookup(|key| match key {
-            "CUISINEHUB_USER" => Some(USER.to_owned()),
-            "CUISINEHUB_PASSWORD" => Some(PASSWORD.to_owned()),
-            "CUISINEHUB_TRUSTED_PROXY" => Some("10.0.0.0/24".to_owned()),
-            _ => None,
-        })
-        .expect("configuration de test")
-    })
-}
-
-struct Hub {
-    router: Router,
-    db: Database,
-    _dir: tempfile::TempDir,
-}
-
-fn hub() -> Hub {
-    let dir = tempfile::tempdir().expect("dossier temporaire");
-    let db = Database::open(&dir.path().join("cuisinehub.db")).expect("base ouverte");
-    Hub {
-        router: app(db.clone(), config()),
-        db,
-        _dir: dir,
-    }
-}
-
-fn peer(addr: &str) -> SocketAddr {
-    addr.parse().expect("adresse")
-}
-
-impl Hub {
-    async fn send(&self, from: &str, req: Request<Body>) -> Response<Body> {
-        self.router
-            .clone()
-            .layer(MockConnectInfo(peer(from)))
-            .oneshot(req)
-            .await
-            .expect("réponse")
-    }
-}
-
-/// Requête telle que le RP la transmet : pair de confiance, HTTPS, `Host` et `Origin` cohérents.
-fn via_proxy(method: &str, uri: &str, visitor: &str) -> axum::http::request::Builder {
-    Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::HOST, HOST)
-        .header(header::ORIGIN, format!("https://{HOST}"))
-        .header("x-forwarded-for", visitor)
-        .header("x-forwarded-proto", "https")
-}
-
-fn login_request(visitor: &str, user: &str, password: &str, next: &str) -> Request<Body> {
-    let body = format!("user={user}&password={password}&next={next}");
-    via_proxy("POST", "/login", visitor)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(body))
-        .expect("requête")
-}
-
-const PROXY_PEER: &str = "10.0.0.2:4000";
-
-async fn text(response: Response<Body>) -> String {
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("corps")
-        .to_bytes();
-    String::from_utf8(bytes.to_vec()).expect("utf-8")
-}
-
-fn header_of<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
-    headers
-        .get(name)
-        .unwrap_or_else(|| panic!("en-tête {name} absent"))
-        .to_str()
-        .expect("ascii")
-}
-
-/// « nom=valeur » du cookie de session posé par la réponse.
-fn session_cookie(response: &Response<Body>) -> String {
-    header_of(response.headers(), "set-cookie")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .to_owned()
-}
-
-async fn log_in(hub: &Hub, visitor: &str) -> String {
-    let response = hub
-        .send(PROXY_PEER, login_request(visitor, USER, PASSWORD, "%2F"))
-        .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    session_cookie(&response)
-}
-
-/// GET d'un navigateur passé par le proxy (HTTPS), avec son cookie.
-fn get_with_cookie(uri: &str, cookie: &str) -> Request<Body> {
-    Request::get(uri)
-        .header("x-forwarded-for", "203.0.113.7")
-        .header("x-forwarded-proto", "https")
-        .header(header::COOKIE, cookie)
-        .body(Body::empty())
-        .expect("requête")
-}
-
-fn anonymous_get(uri: &str) -> Request<Body> {
-    Request::get(uri).body(Body::empty()).expect("requête")
-}
+use axum::http::{Request, StatusCode, header};
+use common::{
+    COOKIE_NAME, HOST, Hub, PASSWORD, PROXY_PEER, USER, anonymous_get, config, get_with_cookie,
+    header_of, hub, log_in, login_request, session_cookie, text, via_proxy,
+};
+use cuisinehub_server::app;
 
 #[tokio::test]
 async fn health_stays_public() {
@@ -537,11 +416,35 @@ async fn security_headers_present() {
         assert_eq!(header_of(h, "cache-control"), "no-store");
         assert_eq!(
             header_of(h, "content-security-policy"),
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         );
         assert_eq!(header_of(h, "referrer-policy"), "same-origin");
         assert_eq!(header_of(h, "x-content-type-options"), "nosniff");
+        assert_eq!(
+            header_of(h, "permissions-policy"),
+            "camera=(), microphone=(), geolocation=()"
+        );
+        assert_eq!(header_of(h, "cross-origin-opener-policy"), "same-origin");
     }
+}
+
+#[tokio::test]
+async fn login_page_has_no_inline_style_and_its_sheet_is_public() {
+    let hub = hub();
+    let login = hub.send(PROXY_PEER, anonymous_get("/login")).await;
+    let page = text(login).await;
+    assert!(!page.contains("<style"), "{page}");
+    assert!(
+        page.contains("<link rel=\"stylesheet\" href=\"/login.css\">"),
+        "{page}"
+    );
+    let sheet = hub.send(PROXY_PEER, anonymous_get("/login.css")).await;
+    assert_eq!(sheet.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(sheet.headers(), "content-type"),
+        "text/css; charset=utf-8"
+    );
+    assert!(text(sheet).await.contains("color-scheme:dark"));
 }
 
 #[tokio::test]

@@ -1,0 +1,18 @@
+[package]
+name = "cuisine-api"
+version.workspace = true
+description = "Types JSON de l'API de CuisineHub, partagés par le serveur et l'écran."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
+cuisine-core = { path = "../core" }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.154"
