@@ -4,9 +4,9 @@
 use cuisine_api::{CardId, CardView, StepDirection, StepRequest, StockItem, Topic};
 use leptos::prelude::*;
 
-use super::Data;
 use super::search::{find_cards, recent};
 use crate::api;
+use crate::data::Data;
 
 /// État d'affichage des cartes, partagé avec le formulaire d'ajout (« Voir la carte »).
 #[derive(Clone, Copy, Default)]

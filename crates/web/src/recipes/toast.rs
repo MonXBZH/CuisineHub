@@ -7,8 +7,8 @@ use cuisine_api::Cooked;
 use leptos::prelude::*;
 
 use super::sheet::COOK_TOPICS;
-use crate::api;
-use crate::stock::Data;
+use crate::api::{self, Failure};
+use crate::data::Data;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -41,6 +41,13 @@ impl Countdown {
             ..self
         })
     }
+}
+
+/// Le toast disparaît-il après cette réponse à « Annuler » ? Oui si c'est fait ou refusé (409
+/// trop tard : le message du serveur le dit) ; non si le serveur n'a pas répondu (réseau, 5xx) :
+/// l'utilisateur peut réessayer tant que le compte à rebours dure.
+fn ends_toast(result: &Result<(), Failure>) -> bool {
+    matches!(result, Ok(()) | Err(Failure::Refused(_)))
 }
 
 /// Montre le toast d'une cuisson, à la place du précédent.
@@ -79,14 +86,19 @@ pub fn CookToast(data: Data) -> impl IntoView {
             return;
         };
         busy.set(true);
-        data.act_with(
-            api::post_done(format!("/cook/{}/undo", toast.undo), None::<()>),
-            COOK_TOPICS,
-            move |_| {
-                busy.set(false);
-                data.toast.set(None);
-            },
-        );
+        let request = async move {
+            let result = api::post_done(format!("/cook/{}/undo", toast.undo), None::<()>).await;
+            if ends_toast(&result) {
+                // Seulement s'il s'agit encore de cette cuisson.
+                data.toast.update(|shown| {
+                    if shown.is_some_and(|shown| shown.undo == toast.undo) {
+                        *shown = None;
+                    }
+                });
+            }
+            result
+        };
+        data.act_with(request, COOK_TOPICS, move |_| busy.set(false));
     };
     move || {
         shown.get().then(|| {
@@ -123,6 +135,20 @@ mod tests {
             current = next;
         }
         assert_eq!(shown, [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn undo_keeps_the_toast_only_when_the_server_did_not_answer() {
+        assert!(ends_toast(&Ok(())));
+        let late = cuisine_api::ErrorBody {
+            error: "Trop tard pour annuler.".to_owned(),
+            existing: None,
+            card: None,
+        };
+        assert!(ends_toast(&Err(Failure::Refused(Box::new(late)))));
+        assert!(!ends_toast(&Err(Failure::Unavailable)));
+        // La page part déjà vers la connexion.
+        assert!(!ends_toast(&Err(Failure::LoggedOut)));
     }
 
     #[test]

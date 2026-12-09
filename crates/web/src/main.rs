@@ -3,6 +3,7 @@
 
 mod api;
 mod app;
+mod data;
 mod events;
 mod recipes;
 mod stock;

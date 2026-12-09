@@ -9,7 +9,7 @@ use leptos::task::spawn_local;
 use super::Editing;
 use super::toast::show_toast;
 use crate::api;
-use crate::stock::Data;
+use crate::data::Data;
 
 /// Une cuisson change le stock (donc la faisabilité) et ce qui reste à acheter.
 pub const COOK_TOPICS: &[Topic] = &[Topic::Stock, Topic::Shopping];
@@ -146,6 +146,14 @@ fn Stepper(data: Data) -> impl IntoView {
 fn CookActions(data: Data) -> impl IntoView {
     let busy = RwSignal::new(false);
     let added = RwSignal::new(None::<u32>);
+    // D'autres parts : « Ajouté aux courses pour N parts » ne vaut plus.
+    Effect::new(move |previous: Option<u32>| {
+        let now = servings(data);
+        if previous.is_some_and(|previous| previous != now) {
+            added.set(None);
+        }
+        now
+    });
     let cook = move |_| {
         let Some((id, servings)) = begin(data, busy) else {
             return;

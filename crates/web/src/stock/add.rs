@@ -9,11 +9,11 @@ use cuisine_core::AISLES;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use super::Data;
 use super::cards::CardsUi;
 use super::forms::{UNITS, check_amount, new_product};
 use super::search::find_product;
 use crate::api::{self, Failure};
+use crate::data::Data;
 
 /// Identifiant du produit : celui du catalogue, sinon celui du produit créé (ou déjà créé
 /// entre-temps sous ce nom).

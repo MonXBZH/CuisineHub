@@ -8,7 +8,8 @@ use leptos::task::spawn_local;
 use super::Editing;
 use super::input::{Draft, FormValues, RowValues, form_values, read_recipe};
 use crate::api::{self, Failure};
-use crate::stock::{Data, Suggestions, UNITS, UnitAisle, find_product, resolve};
+use crate::data::Data;
+use crate::stock::{Suggestions, UNITS, UnitAisle, find_product, resolve};
 
 /// Champs d'une ligne d'ingrédient ; `key` la garde à sa place quand une autre est retirée.
 #[derive(Clone, Copy)]

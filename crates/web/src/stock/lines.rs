@@ -4,10 +4,10 @@
 use cuisine_api::{SetExpiry, SetStock, StepDirection, StepRequest, StockItem, Topic};
 use leptos::prelude::*;
 
-use super::Data;
 use super::forms::{expiry_from_input, expiry_to_input};
 use super::search::{Row, row_key, rows};
 use crate::api;
+use crate::data::Data;
 
 const STOCK: &[Topic] = &[Topic::Stock];
 

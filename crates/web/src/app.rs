@@ -6,9 +6,10 @@ use std::rc::Rc;
 use leptos::prelude::*;
 
 use crate::api::{Feedback, UNAVAILABLE};
+use crate::data::Data;
 use crate::events;
 use crate::recipes::{CookToast, RecipesTab};
-use crate::stock::{self, StockTab};
+use crate::stock::StockTab;
 
 /// Onglet affiché.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +57,7 @@ fn current_tab() -> Tab {
 pub fn App() -> impl IntoView {
     let (tab, set_tab) = signal(current_tab());
     let feedback = Feedback::default();
-    let stock = stock::Data::new(feedback);
+    let stock = Data::new(feedback);
     stock.reload(None);
     events::listen(Rc::new(move |changed| stock.reload(changed)));
     // L'écran vit autant que la page : l'écouteur n'est jamais retiré.
@@ -84,6 +85,13 @@ pub fn App() -> impl IntoView {
                     .banner
                     .get()
                     .then(|| view! { <p class="banner" role="alert">{UNAVAILABLE}</p> })
+            }}
+            // Refus du serveur, sur tous les onglets (un « Annuler » trop tard compris).
+            {move || {
+                feedback
+                    .message
+                    .get()
+                    .map(|text| view! { <p class="notice" role="alert">{text}</p> })
             }}
             {move || match tab.get() {
                 Tab::Stock => view! { <StockTab data=stock /> }.into_any(),

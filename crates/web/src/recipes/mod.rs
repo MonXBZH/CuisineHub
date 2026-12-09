@@ -9,10 +9,18 @@ mod toast;
 use cuisine_api::{RecipeId, RecipeInput, RecipeSummary};
 use leptos::prelude::*;
 
-use crate::stock::Data;
+use crate::data::Data;
 use form::RecipeForm;
 use sheet::{RecipeSheet, badge};
 pub(crate) use toast::{CookToast, Countdown};
+
+/// Écran de l'onglet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    List,
+    Sheet,
+    Form,
+}
 
 /// Formulaire ouvert : nouvelle recette, ou modification de la saisie enregistrée.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,16 +57,24 @@ impl Data {
 #[component]
 pub fn RecipesTab(data: Data) -> impl IntoView {
     let editing = RwSignal::new(None::<Editing>);
-    let message = data.feedback.message;
-    // Seule l'ouverture compte ici : changer les parts ne reconstruit pas la fiche.
-    let is_open = Memo::new(move |_| data.open.with(Option::is_some));
-    view! {
-        {move || message.get().map(|text| view! { <p class="notice" role="alert">{text}</p> })}
-        {move || match (editing.get(), is_open.get()) {
-            (Some(current), _) => view! { <RecipeForm data current editing /> }.into_any(),
-            (None, true) => view! { <RecipeSheet data editing /> }.into_any(),
-            (None, false) => view! { <RecipeList data editing /> }.into_any(),
-        }}
+    // Seul l'écran montré compte : changer les parts ne reconstruit pas la fiche, et une
+    // recette supprimée ailleurs ne jette pas le formulaire en cours de saisie.
+    let screen = Memo::new(move |_| {
+        if editing.with(Option::is_some) {
+            Screen::Form
+        } else if data.open.with(Option::is_some) {
+            Screen::Sheet
+        } else {
+            Screen::List
+        }
+    });
+    move || match screen.get() {
+        Screen::Form => editing
+            .get_untracked()
+            .map(|current| view! { <RecipeForm data current editing /> })
+            .into_any(),
+        Screen::Sheet => view! { <RecipeSheet data editing /> }.into_any(),
+        Screen::List => view! { <RecipeList data editing /> }.into_any(),
     }
 }
 
