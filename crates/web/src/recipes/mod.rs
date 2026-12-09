@@ -11,7 +11,7 @@ use leptos::prelude::*;
 
 use crate::data::{Data, Status};
 use form::RecipeForm;
-use sheet::{RecipeSheet, badge};
+use sheet::{RecipeSheet, badge, parts_label};
 pub(crate) use toast::{CookToast, Countdown};
 
 /// Écran de l'onglet.
@@ -138,7 +138,7 @@ fn RecipeRow(data: Data, summary: RecipeSummary) -> impl IntoView {
             }
         >
             <span class="name">{title}</span>
-            <span class="dim">{format!("{servings} parts")}</span>
+            <span class="dim">{parts_label(servings)}</span>
             <span class=format!("tag {class}")>{text}</span>
         </button>
     }

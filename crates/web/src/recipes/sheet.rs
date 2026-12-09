@@ -24,6 +24,12 @@ pub fn clamp_servings(value: i64) -> u32 {
     u32::try_from(clamped).unwrap_or(1)
 }
 
+/// « 1 part », « 6 parts » (comme le serveur libelle les lignes de courses).
+#[must_use]
+pub fn parts_label(servings: u32) -> String {
+    format!("{servings} part{}", if servings > 1 { "s" } else { "" })
+}
+
 /// Badge de faisabilité : classe CSS, texte.
 pub fn badge(availability: Availability) -> (&'static str, String) {
     match availability {
@@ -105,6 +111,9 @@ pub fn RecipeSheet(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoV
 }
 
 /// Sélecteur de parts : chaque changement relit la recette sur le serveur.
+///
+/// Les conditions de `disabled` tiennent dans des accolades : un « > » nu dans un attribut de
+/// `view!` referme la balise, et tout ce qui suit (y compris le `on:click`) devient du texte.
 #[component]
 fn Stepper(data: Data) -> impl IntoView {
     let step = move |delta: i64| {
@@ -121,19 +130,19 @@ fn Stepper(data: Data) -> impl IntoView {
                 class="btn round"
                 type="button"
                 aria-label="Une part de moins"
-                disabled=move || i64::from(servings(data)) <= *SERVINGS.start()
+                disabled={move || i64::from(servings(data)) <= *SERVINGS.start()}
                 on:click=move |_| step(-1)
             >
                 "−"
             </button>
             <span class="n" aria-live="polite">
-                {move || format!("{} parts", servings(data))}
+                {move || parts_label(servings(data))}
             </span>
             <button
                 class="btn round"
                 type="button"
                 aria-label="Une part de plus"
-                disabled=move || i64::from(servings(data)) >= *SERVINGS.end()
+                disabled={move || i64::from(servings(data)) >= *SERVINGS.end()}
                 on:click=move |_| step(1)
             >
                 "+"
@@ -189,10 +198,10 @@ fn CookActions(data: Data) -> impl IntoView {
     };
     view! {
         <button class="btn" type="button" disabled=move || busy.get() on:click=shop>
-            {move || format!("Ajouter aux courses pour {} parts", servings(data))}
+            {move || format!("Ajouter aux courses pour {}", parts_label(servings(data)))}
         </button>
         <button class="btn primary" type="button" disabled=move || busy.get() on:click=cook>
-            {move || format!("J'ai cuisiné ({} parts)", servings(data))}
+            {move || format!("J'ai cuisiné ({})", parts_label(servings(data)))}
         </button>
         {move || {
             added
@@ -207,7 +216,7 @@ fn added_text(added: u32, servings: u32) -> String {
     if added == 0 {
         "Rien à ajouter.".to_owned()
     } else {
-        format!("Ajouté aux courses pour {servings} parts.")
+        format!("Ajouté aux courses pour {}.", parts_label(servings))
     }
 }
 
@@ -301,6 +310,14 @@ mod tests {
     fn adding_nothing_says_so() {
         assert_eq!(added_text(0, 4), "Rien à ajouter.");
         assert_eq!(added_text(2, 4), "Ajouté aux courses pour 4 parts.");
+        assert_eq!(added_text(2, 1), "Ajouté aux courses pour 1 part.");
+    }
+
+    #[test]
+    fn one_serving_stays_singular() {
+        assert_eq!(parts_label(1), "1 part");
+        assert_eq!(parts_label(2), "2 parts");
+        assert_eq!(parts_label(100), "100 parts");
     }
 
     #[test]
