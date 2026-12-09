@@ -4,7 +4,9 @@
 
 use std::future::Future;
 
-use cuisine_api::{CardView, ProductView, RecipeId, RecipeSummary, RecipeView, StockView, Topic};
+use cuisine_api::{
+    CardView, ProductView, RecipeId, RecipeSummary, RecipeView, ShoppingView, StockView, Topic,
+};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::de::DeserializeOwned;
@@ -75,6 +77,8 @@ pub struct Data {
     pub(crate) products: Part<Vec<ProductView>>,
     /// Recettes, par titre.
     pub(crate) recipes: Part<Vec<RecipeSummary>>,
+    /// Liste de courses.
+    pub(crate) shopping: Part<ShoppingView>,
     /// Recette ouverte, pour les parts de `open`.
     pub(crate) recipe: Part<RecipeView>,
     /// Recette ouverte et parts choisies.
@@ -93,6 +97,7 @@ impl Data {
             products: Part::new(),
             recipes: Part::new(),
             recipe: Part::new(),
+            shopping: Part::new(),
             open: RwSignal::new(None),
             toast: RwSignal::new(None),
             feedback,
@@ -113,6 +118,9 @@ impl Data {
         if needs(changed, Topic::Recipes) {
             self.recipes.fetch("/recipes", self.feedback);
             self.fetch_recipe();
+        }
+        if needs(changed, Topic::Shopping) {
+            self.shopping.fetch("/shopping", self.feedback);
         }
     }
 
@@ -161,13 +169,13 @@ impl Data {
 }
 
 /// Vrai si un changement de `changed` (ou `None` : tout) oblige à relire `part`. Un produit
-/// renommé change aussi les lignes du stock, les cartes et les recettes ; le stock change la
-/// faisabilité des recettes.
+/// renommé change aussi les lignes du stock, les cartes, les recettes et les courses ; le stock
+/// change la faisabilité des recettes et ce qui manque aux courses.
 fn needs(changed: Option<Topic>, part: Topic) -> bool {
     changed.is_none_or(|changed| {
         changed == part
             || changed == Topic::Products
-            || (part == Topic::Recipes && changed == Topic::Stock)
+            || (matches!(part, Topic::Recipes | Topic::Shopping) && changed == Topic::Stock)
     })
 }
 
@@ -199,5 +207,17 @@ mod tests {
         assert!(!needs(Some(Topic::Cards), Topic::Recipes));
         assert!(!needs(Some(Topic::Shopping), Topic::Recipes));
         assert!(!needs(Some(Topic::Recipes), Topic::Stock));
+    }
+
+    #[test]
+    fn shopping_follows_shopping_stock_and_products() {
+        assert!(needs(None, Topic::Shopping));
+        assert!(needs(Some(Topic::Shopping), Topic::Shopping));
+        // Le stock change ce qui manque ; un produit renommé ou son minimum changent les lignes.
+        assert!(needs(Some(Topic::Stock), Topic::Shopping));
+        assert!(needs(Some(Topic::Products), Topic::Shopping));
+        assert!(!needs(Some(Topic::Cards), Topic::Shopping));
+        assert!(!needs(Some(Topic::Recipes), Topic::Shopping));
+        assert!(!needs(Some(Topic::Shopping), Topic::Cards));
     }
 }

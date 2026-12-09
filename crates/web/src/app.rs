@@ -9,6 +9,7 @@ use crate::api::{Feedback, UNAVAILABLE};
 use crate::data::Data;
 use crate::events;
 use crate::recipes::{CookToast, RecipesTab};
+use crate::shopping::ShoppingTab;
 use crate::stock::StockTab;
 
 /// Onglet affiché.
@@ -96,7 +97,7 @@ pub fn App() -> impl IntoView {
             {move || match tab.get() {
                 Tab::Stock => view! { <StockTab data=stock /> }.into_any(),
                 Tab::Recettes => view! { <RecipesTab data=stock /> }.into_any(),
-                Tab::Courses => view! { <h2>{Tab::Courses.label()}</h2> }.into_any(),
+                Tab::Courses => view! { <ShoppingTab data=stock /> }.into_any(),
             }}
         </main>
         <CookToast data=stock />

@@ -6,6 +6,7 @@ mod app;
 mod data;
 mod events;
 mod recipes;
+mod shopping;
 mod stock;
 
 fn main() {

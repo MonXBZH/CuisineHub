@@ -67,8 +67,8 @@ h3 { font-size: 17px; margin: 18px 0 8px; color: var(--dim); font-weight: 600; t
 .recipe .name { font-weight: 650; overflow-wrap: anywhere; }
 .recipe:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .meta { display: flex; gap: 12px; align-items: center; color: var(--dim); margin: 0 0 12px; }
-.servings { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
-.servings .n { min-width: 6em; text-align: center; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.servings, .buy { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
+.servings .n, .buy .n { min-width: 6em; text-align: center; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ings { list-style: none; margin: 0; padding: 0; }
 .ing { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .ing .name { flex: 1 1 12em; overflow-wrap: anywhere; }
@@ -82,6 +82,24 @@ h3 { font-size: 17px; margin: 18px 0 8px; color: var(--dim); font-weight: 600; t
 textarea { width: 100%; min-height: 160px; padding: 12px 14px; resize: vertical; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 12px 14px 12px 20px; border-radius: var(--r); display: flex; align-items: center; gap: 14px; z-index: 20; font-weight: 600; max-width: 92vw; }
 .toast .btn { background: var(--bg); color: var(--text); }
+.shop-row { display: flex; align-items: center; gap: 10px; padding: 4px 10px; margin-bottom: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
+.shop-row > .name { flex: 1; }
+.shop-row .name { font-weight: 650; overflow-wrap: anywhere; }
+.shop-row .q { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.shop-row .open { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 52px; padding: 4px 0; background: transparent; border: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.shop-row .open .name { flex: 1 1 8em; }
+.shop-row .open:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.shop-row.done .name, .shop-row.done .q { text-decoration: line-through; color: var(--dim); }
+.tick { display: flex; align-items: center; justify-content: center; gap: 10px; min-width: 52px; min-height: 52px; font-weight: 600; cursor: pointer; }
+.tick input { width: 28px; height: 28px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.shop-heading { display: flex; align-items: center; gap: 12px; margin: 18px 0 8px; }
+.shop-heading h3 { flex: 1; margin: 0; }
+.detail { margin: -2px 0 12px; }
+.detail .title { margin: 0 0 6px; font-weight: 650; }
+.detail ul { list-style: none; margin: 0; padding: 0; }
+.detail li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.detail li .label { flex: 1 1 10em; overflow-wrap: anywhere; }
+.buy { margin: 12px 0 0; flex-wrap: wrap; }
 
 /* Téléphone : barre d'onglets en bas, cibles d'au moins 52 px. */
 @media (max-width: 760px) {
