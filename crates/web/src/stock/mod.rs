@@ -98,12 +98,24 @@ impl Data {
         request: impl Future<Output = Result<T, Failure>> + 'static,
         changes: &'static [Topic],
     ) {
+        self.act_or(request, changes, || {});
+    }
+
+    /// Comme [`Data::act`], puis `failed` si le serveur n'a pas fait l'action.
+    fn act_or<T: 'static>(
+        self,
+        request: impl Future<Output = Result<T, Failure>> + 'static,
+        changes: &'static [Topic],
+        failed: impl FnOnce() + 'static,
+    ) {
         self.feedback.message.set(None);
         spawn_local(async move {
             if self.feedback.check(request.await).is_some() {
                 for topic in changes {
                     self.reload(Some(*topic));
                 }
+            } else {
+                failed();
             }
         });
     }

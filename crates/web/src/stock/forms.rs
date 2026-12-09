@@ -2,6 +2,7 @@
 
 use chrono::{NaiveDate, ParseError};
 use cuisine_api::{NewProduct, Unit};
+use cuisine_core::amount_for;
 
 /// Format d'un champ `<input type="date">`.
 const DATE_INPUT: &str = "%Y-%m-%d";
@@ -30,6 +31,15 @@ pub fn new_product(name: &str, unit: &str, aisle: &str, minimum: &str) -> NewPro
         each: None,
         minimum: (!minimum.is_empty()).then(|| minimum.to_owned()),
     }
+}
+
+/// Quantité lisible dans l'unité d'un produit pas encore créé, lue comme le serveur la lira
+/// (`amount_for`) : un refus ici évite de créer un produit qui resterait à zéro. Le serveur
+/// reste seul juge de l'ajout.
+pub fn check_amount(amount: &str, unit: Unit) -> Result<(), String> {
+    amount_for(amount, unit)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 /// Péremption saisie dans un champ date (`AAAA-MM-JJ`) ; champ vidé : `None`.
@@ -78,6 +88,25 @@ mod tests {
             .map(|(value, _)| new_product("x", value, "Autre", "").unit)
             .collect();
         assert_eq!(units, [Unit::G, Unit::Ml, Unit::Pc]);
+    }
+
+    #[test]
+    fn amount_is_checked_in_the_new_product_unit_before_creating_it() {
+        assert_eq!(check_amount("2 kg", Unit::G), Ok(()));
+        assert_eq!(check_amount("1,5", Unit::Ml), Ok(()));
+        assert_eq!(check_amount("6", Unit::Pc), Ok(()));
+        assert_eq!(
+            check_amount("2 L", Unit::G),
+            Err("Unité incompatible : ce produit se compte en grammes (g, kg).".to_owned())
+        );
+        assert_eq!(
+            check_amount("", Unit::G),
+            Err("Saisissez une quantité.".to_owned())
+        );
+        assert_eq!(
+            check_amount("0 kg", Unit::G),
+            Err("La quantité doit être supérieure à zéro.".to_owned())
+        );
     }
 
     #[test]

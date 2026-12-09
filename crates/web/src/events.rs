@@ -27,13 +27,20 @@ fn topic(data: &str) -> Option<Topic> {
     TOPICS.into_iter().find(|topic| topic.as_str() == data)
 }
 
+/// Relire tout à cette ouverture du flux ? Oui pour un flux recréé après une fermeture
+/// définitive (`recreated`) et pour toute reconnexion du navigateur (`seen_before`) ; non pour
+/// la toute première ouverture, l'écran venant de tout lire.
+fn reload_on_open(recreated: bool, seen_before: bool) -> bool {
+    recreated || seen_before
+}
+
 /// Appelle `on_change` à chaque changement : `Some(partie)`, ou `None` pour tout relire.
 pub fn listen(on_change: Rc<dyn Fn(Option<Topic>)>) {
     open(on_change, false);
 }
 
-/// `reload_on_open` : relire tout dès l'ouverture (flux rouvert après une fermeture).
-fn open(on_change: Rc<dyn Fn(Option<Topic>)>, reload_on_open: bool) {
+/// `recreated` : flux recréé après une fermeture définitive.
+fn open(on_change: Rc<dyn Fn(Option<Topic>)>, recreated: bool) {
     let Ok(source) = EventSource::new(URL) else {
         retry(on_change);
         return;
@@ -46,12 +53,11 @@ fn open(on_change: Rc<dyn Fn(Option<Topic>)>, reload_on_open: bool) {
             }
         }
     });
-    // Première ouverture : l'écran vient de tout lire ; les suivantes sont des reconnexions.
-    let opened = Cell::new(!reload_on_open);
+    let seen = Cell::new(false);
     let reopened = Closure::<dyn Fn()>::new({
         let on_change = Rc::clone(&on_change);
         move || {
-            if opened.replace(true) {
+            if reload_on_open(recreated, seen.replace(true)) {
                 on_change(None);
             }
         }
@@ -93,5 +99,16 @@ mod tests {
         assert_eq!(topic("stock"), Some(Topic::Stock));
         assert_eq!(topic("Stock"), None);
         assert_eq!(topic(""), None);
+    }
+
+    #[test]
+    fn only_a_reconnection_reloads_on_open() {
+        // Flux ouvert au chargement : l'écran vient de tout lire.
+        assert!(!reload_on_open(false, false));
+        // Le navigateur a rouvert le même flux après une coupure.
+        assert!(reload_on_open(false, true));
+        // Flux recréé après une fermeture définitive : dès sa première ouverture.
+        assert!(reload_on_open(true, false));
+        assert!(reload_on_open(true, true));
     }
 }

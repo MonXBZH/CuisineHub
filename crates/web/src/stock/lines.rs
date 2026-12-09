@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use super::Data;
 use super::forms::{expiry_from_input, expiry_to_input};
-use super::search::{Row, rows};
+use super::search::{Row, row_key, rows};
 use crate::api;
 
 const STOCK: &[Topic] = &[Topic::Stock];
@@ -34,7 +34,7 @@ pub fn StockList(data: Data, query: RwSignal<String>) -> impl IntoView {
             // Clé = contenu : une ligne inchangée garde son état (correction en cours).
             <For
                 each=move || shown.get().unwrap_or_default()
-                key=|row| format!("{row:?}")
+                key=row_key
                 children=move |row| match row {
                     Row::Aisle(aisle) => view! { <h3>{aisle}</h3> }.into_any(),
                     Row::Item(item) => view! { <Line data item /> }.into_any(),
@@ -59,15 +59,27 @@ fn Line(data: Data, item: StockItem) -> impl IntoView {
         }
     };
     let expiry_path = format!("{path}/expiry");
-    let set_expiry = move |value: String| match expiry_from_input(&value) {
-        Ok(date) => data.act(
-            api::put::<StockItem>(expiry_path.clone(), SetExpiry { date }),
-            STOCK,
-        ),
-        Err(_) => data
-            .feedback
-            .message
-            .set(Some("Date illisible.".to_owned())),
+    let expiry_input = NodeRef::<leptos::html::Input>::new();
+    let saved_expiry = expiry_to_input(item.expires);
+    // Refusée ou illisible : le champ revient à la date que le serveur connaît.
+    let restore = move || {
+        if let Some(input) = expiry_input.get_untracked() {
+            input.set_value(&saved_expiry);
+        }
+    };
+    let set_expiry = move |value: String| {
+        if let Ok(date) = expiry_from_input(&value) {
+            data.act_or(
+                api::put::<StockItem>(expiry_path.clone(), SetExpiry { date }),
+                STOCK,
+                restore.clone(),
+            );
+        } else {
+            restore();
+            data.feedback
+                .message
+                .set(Some("Date illisible.".to_owned()));
+        }
     };
     let minimum = item.minimum_text.map(|minimum| {
         let text = if item.below_minimum {
@@ -84,6 +96,7 @@ fn Line(data: Data, item: StockItem) -> impl IntoView {
                 <input
                     type="date"
                     aria-label=format!("Péremption : {name}")
+                    node_ref=expiry_input
                     prop:value=expiry_to_input(item.expires)
                     on:change=move |ev| set_expiry(event_target_value(&ev))
                 />

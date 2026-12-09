@@ -16,19 +16,47 @@ pub enum Row {
     Item(StockItem),
 }
 
-/// Vrai si `name` contient `query` (vide : tout).
-fn matches(name: &str, query: &str) -> bool {
-    normalize(name).contains(&normalize(query))
+/// Clé d'une ligne : elle change avec tout ce que la ligne affiche, et seulement avec ça.
+pub fn row_key(row: &Row) -> String {
+    match row {
+        Row::Aisle(aisle) => format!("rayon|{aisle}"),
+        Row::Item(item) => format!(
+            "{}|{}|{}|{:?}|{:?}|{}|{}",
+            item.product,
+            item.name,
+            item.qty_text,
+            item.expires,
+            item.minimum_text,
+            item.below_minimum,
+            item.depleted
+        ),
+    }
+}
+
+/// Saisie de recherche, normalisée une seule fois pour toute la liste.
+pub struct Needle(String);
+
+impl Needle {
+    /// Recherche de `query` (vide : tout).
+    pub fn new(query: &str) -> Self {
+        Self(normalize(query))
+    }
+
+    /// Vrai si `name` contient la saisie.
+    pub fn found_in(&self, name: &str) -> bool {
+        normalize(name).contains(&self.0)
+    }
 }
 
 /// Lignes à afficher, dans l'ordre du serveur ; un rayon sans produit trouvé disparaît.
 pub fn rows(stock: &StockView, query: &str) -> Vec<Row> {
+    let needle = Needle::new(query);
     let mut rows = Vec::new();
     for aisle in &stock.aisles {
         let items: Vec<_> = aisle
             .items
             .iter()
-            .filter(|item| matches(&item.name, query))
+            .filter(|item| needle.found_in(&item.name))
             .cloned()
             .map(Row::Item)
             .collect();
@@ -47,9 +75,10 @@ pub fn recent(cards: &[CardView]) -> &[CardView] {
 
 /// Cartes dont le nom contient `query`.
 pub fn find_cards<'a>(cards: &'a [CardView], query: &str) -> Vec<&'a CardView> {
+    let needle = Needle::new(query);
     cards
         .iter()
-        .filter(|card| matches(&card.name, query))
+        .filter(|card| needle.found_in(&card.name))
         .collect()
 }
 
@@ -130,6 +159,15 @@ mod tests {
                 Row::Item(item) => item.name.clone(),
             })
             .collect()
+    }
+
+    #[test]
+    fn needle_is_normalized_once_and_found_in_names() {
+        let needle = Needle::new("  CRÈME ");
+        assert!(needle.found_in("Crème fraîche"));
+        assert!(needle.found_in("creme"));
+        assert!(!needle.found_in("Lait"));
+        assert!(Needle::new("").found_in("Lait"));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use leptos::task::spawn_local;
 
 use super::Data;
 use super::cards::CardsUi;
-use super::forms::{UNITS, new_product};
+use super::forms::{UNITS, check_amount, new_product};
 use super::search::find_product;
 use crate::api::{self, Failure};
 
@@ -31,23 +31,76 @@ async fn resolve(known: Option<ProductId>, new: NewProduct) -> Result<ProductId,
     }
 }
 
+/// Saisie prête à envoyer : produit du catalogue (`None` : `new` à créer), produit à créer,
+/// quantité. Un produit à créer n'est créé que si sa quantité se lit dans son unité : sinon le
+/// message du refus, et rien n'est écrit.
+fn read_form(
+    products: &[ProductView],
+    name: &str,
+    unit: &str,
+    aisle: &str,
+    minimum: &str,
+    amount: String,
+) -> Result<(Option<ProductId>, NewProduct, String), String> {
+    let known = find_product(products, name);
+    let new = new_product(name, unit, aisle, minimum);
+    if known.is_none() {
+        check_amount(&amount, new.unit)?;
+    }
+    Ok((known, new, amount))
+}
+
+/// Champs du formulaire.
+#[derive(Clone, Copy)]
+struct Fields {
+    name: RwSignal<String>,
+    amount: RwSignal<String>,
+    unit: RwSignal<String>,
+    aisle: RwSignal<String>,
+    minimum: RwSignal<String>,
+}
+
+impl Fields {
+    fn new() -> Self {
+        Self {
+            name: RwSignal::new(String::new()),
+            amount: RwSignal::new(String::new()),
+            unit: RwSignal::new(UNITS[0].0.to_owned()),
+            aisle: RwSignal::new(String::new()),
+            minimum: RwSignal::new(String::new()),
+        }
+    }
+
+    /// Saisie du moment (hors suivi réactif : appelé depuis un gestionnaire d'événement).
+    fn read(
+        self,
+        products: &[ProductView],
+    ) -> Result<(Option<ProductId>, NewProduct, String), String> {
+        read_form(
+            products,
+            &self.name.get_untracked(),
+            &self.unit.get_untracked(),
+            &self.aisle.get_untracked(),
+            &self.minimum.get_untracked(),
+            self.amount.get_untracked(),
+        )
+    }
+}
+
 /// Formulaire d'ajout au stock.
 #[component]
 pub fn AddForm(data: Data, cards: CardsUi, open: RwSignal<bool>) -> impl IntoView {
-    let name = RwSignal::new(String::new());
-    let amount = RwSignal::new(String::new());
-    let unit = RwSignal::new(UNITS[0].0.to_owned());
-    let aisle = RwSignal::new(String::new());
-    let minimum = RwSignal::new(String::new());
+    let fields = Fields::new();
     let busy = RwSignal::new(false);
     let duplicate = RwSignal::new(None::<(CardView, AddStock)>);
-    let known = move || {
-        let name = name.get();
-        data.products
-            .value
-            .with(|products| find_product(products.as_deref().unwrap_or_default(), &name))
+    let unknown = move || {
+        fields.name.with(|name| {
+            !name.trim().is_empty()
+                && data.products.value.with(|products| {
+                    find_product(products.as_deref().unwrap_or_default(), name).is_none()
+                })
+        })
     };
-    let unknown = move || name.with(|n| !n.trim().is_empty()) && known().is_none();
 
     // Fin d'un ajout : formulaire fermé si fait, choix proposé si la carte existe déjà.
     let finish = move |request: AddStock, result: Result<StockItem, Failure>| {
@@ -76,17 +129,17 @@ pub fn AddForm(data: Data, cards: CardsUi, open: RwSignal<bool>) -> impl IntoVie
         if busy.get_untracked() {
             return;
         }
-        let known = known();
-        let creates = known.is_none();
-        let new = new_product(
-            &name.get_untracked(),
-            &unit.get_untracked(),
-            &aisle.get_untracked(),
-            &minimum.get_untracked(),
-        );
-        let amount = amount.get_untracked();
-        data.feedback.message.set(None);
         duplicate.set(None);
+        let form = data
+            .products
+            .value
+            .with_untracked(|products| fields.read(products.as_deref().unwrap_or_default()));
+        let (known, new, amount) = match form {
+            Ok(form) => form,
+            Err(message) => return data.feedback.message.set(Some(message)),
+        };
+        let creates = known.is_none();
+        data.feedback.message.set(None);
         busy.set(true);
         spawn_local(async move {
             let product = resolve(known, new).await;
@@ -117,7 +170,7 @@ pub fn AddForm(data: Data, cards: CardsUi, open: RwSignal<bool>) -> impl IntoVie
                     placeholder="Produit (ex. Pommes de terre)"
                     autocomplete="off"
                     required
-                    bind:value=name
+                    bind:value=fields.name
                 />
                 <Suggestions data />
                 <input
@@ -125,10 +178,10 @@ pub fn AddForm(data: Data, cards: CardsUi, open: RwSignal<bool>) -> impl IntoVie
                     placeholder="Quantité (ex. 2 kg)"
                     autocomplete="off"
                     required
-                    bind:value=amount
+                    bind:value=fields.amount
                 />
                 {move || {
-                    unknown().then(|| view! { <NewProductFields unit aisle minimum /> })
+                    unknown().then(|| view! { <NewProductFields fields /> })
                 }}
                 <button class="btn primary" type="submit" disabled=move || busy.get()>
                     "Ajouter"
@@ -141,20 +194,16 @@ pub fn AddForm(data: Data, cards: CardsUi, open: RwSignal<bool>) -> impl IntoVie
 
 /// Champs d'un produit encore inconnu : unité, rayon, minimum facultatif.
 #[component]
-fn NewProductFields(
-    unit: RwSignal<String>,
-    aisle: RwSignal<String>,
-    minimum: RwSignal<String>,
-) -> impl IntoView {
+fn NewProductFields(fields: Fields) -> impl IntoView {
     view! {
         <p class="hint">"Nouveau produit : choisis son unité et son rayon."</p>
-        <select aria-label="Unité" bind:value=unit>
+        <select aria-label="Unité" bind:value=fields.unit>
             {UNITS
                 .iter()
                 .map(|(value, label)| view! { <option value=*value>{*label}</option> })
                 .collect_view()}
         </select>
-        <select aria-label="Rayon" required bind:value=aisle>
+        <select aria-label="Rayon" required bind:value=fields.aisle>
             <option value="" disabled>
                 "Rayon…"
             </option>
@@ -167,7 +216,7 @@ fn NewProductFields(
             aria-label="Minimum à garder (facultatif)"
             placeholder="Minimum (facultatif, ex. 2 L)"
             autocomplete="off"
-            bind:value=minimum
+            bind:value=fields.minimum
         />
     }
 }
@@ -234,4 +283,55 @@ fn Suggestions(data: Data) -> impl IntoView {
         })
     };
     view! { <datalist id="product-names">{names}</datalist> }
+}
+
+#[cfg(test)]
+mod tests {
+    use cuisine_api::Unit;
+
+    use super::*;
+
+    fn potatoes() -> ProductView {
+        ProductView {
+            id: ProductId::new("p-1"),
+            name: "Pommes de terre".to_owned(),
+            unit: Unit::G,
+            aisle: "Fruits et légumes".to_owned(),
+            pack: "1 kg".to_owned(),
+            step: "100 g".to_owned(),
+            shelf_days: None,
+            each: None,
+            minimum: None,
+        }
+    }
+
+    #[test]
+    fn a_new_product_with_an_unreadable_amount_is_not_created() {
+        let refused = read_form(&[], "Lait", "ml", "Crèmerie", "", "2 kg".to_owned());
+        assert_eq!(
+            refused,
+            Err("Unité incompatible : ce produit se compte en millilitres (ml, cl, L).".to_owned())
+        );
+        let (known, new, amount) =
+            read_form(&[], "Lait", "ml", "Crèmerie", "", "1 L".to_owned()).expect("lisible");
+        assert_eq!(
+            (known, new.name.as_str(), amount.as_str()),
+            (None, "Lait", "1 L")
+        );
+    }
+
+    #[test]
+    fn a_known_product_leaves_the_amount_to_the_server() {
+        let (known, _, amount) = read_form(
+            &[potatoes()],
+            "pommes de terre",
+            "g",
+            "",
+            "",
+            "beaucoup".to_owned(),
+        )
+        .expect("le serveur juge");
+        assert_eq!(known, Some(ProductId::new("p-1")));
+        assert_eq!(amount, "beaucoup");
+    }
 }
