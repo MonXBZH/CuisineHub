@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use super::client::first_time;
 use super::guard::{COOKIE_NAME, blocking_outcome, require_session, session_token, unix_now};
-use super::pages::{home_page, login_page};
+use super::pages::{home_page, login_page, login_sheet};
 use super::{
     ClientInfo, Credentials, Limiter, Refusal, SessionToken, TrustedProxy, client_info,
     create_replacing, may_log_in, purge_expired, revoke, safe_next, same_origin,
@@ -29,7 +29,7 @@ use crate::{AppState, Config};
 const LOGIN_BODY_LIMIT: usize = 4096;
 const COOKIE_MAX_AGE_SECS: i64 = 7_776_000;
 const COOKIE_ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
-const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
 /// Fichiers à empreinte de `trunk` : leur nom change avec leur contenu. `private` : servis
 /// derrière la session, aucun cache partagé ne doit les garder.
 const IMMUTABLE: &str = "private, max-age=31536000, immutable";
@@ -73,6 +73,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
                 .post(login_submit)
                 .layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT)),
         )
+        // Feuille de la page de connexion, publique : la CSP refuse tout style en ligne.
+        .route("/login.css", get(login_sheet))
         .merge(protected)
 }
 
@@ -109,6 +111,14 @@ pub(crate) async fn security_headers(mut response: Response) -> Response {
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        "permissions-policy",
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    h.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
     );
     response
 }

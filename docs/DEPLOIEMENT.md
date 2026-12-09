@@ -29,6 +29,7 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 | `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `127.0.0.1` (fermé : à ouvrir sur l'IP interne que NPM Plus joint) |
 | `CUISINEHUB_PORT` | port publié sur l'hôte (le conteneur garde 8080) | `8080` |
 | `CUISINEHUB_TZ` | fuseau du foyer, nom IANA : définit « aujourd'hui » et la date de péremption ; un nom inconnu empêche le démarrage | `Europe/Paris` |
+| `CUISINEHUB_WEB_DIR` | dossier des fichiers de l'écran construits par `trunk` ; l'image les contient déjà, à ne poser que pour un écran construit à part ; sans `index.html`, avertissement et page « Connecté » minimale ; refusé s'il contient la base | `/app/web` s'il existe |
 | `TZ` | fuseau du conteneur | `Europe/Paris` |
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) ; même à `error` ou `off`, le mot de passe généré au premier lancement est écrit sur la sortie d'erreur | `info` |
 | `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `<version>-dev` |
@@ -167,7 +168,14 @@ Les modifications apparaissent sans recharger sur les autres écrans connectés.
 
    Dans tous les cas, NPM doit transmettre l'hôte avec le port si HTTPS n'est pas sur 443 (en-tête
    `Host: domaine:port`), sinon `Origin` ≠ `https://Host` et la connexion répond 403.
-5. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
+5. **Mises à jour en direct (SSE, `/api/events`)** : chaque écran garde un flux ouvert pour être prévenu des
+   changements. Le serveur envoie `X-Accel-Buffering: no`, si bien que nginx (NPM Plus) ne retient pas les
+   événements : rien à régler pour cela. En revanche, le **délai de lecture du proxy doit dépasser les 15 s**
+   entre deux messages de maintien du serveur (le défaut nginx, `proxy_read_timeout 60s`, convient ; ne pas le
+   baisser sous 15 s dans l'onglet « Advanced »), sinon le flux est coupé et rouvert sans cesse. Côté serveur,
+   les en-têtes d'une requête doivent arriver en 10 s au plus (connexion fermée sinon) ; 64 flux au plus en même
+   temps (503 au-delà).
+6. **Relever l'IP vue par le conteneur** (elle diffère de celle de l'hôte si NPM Plus est dans un réseau Docker) :
    - laisser la variable vide, se connecter une fois via NPM Plus, puis lire le journal : la ligne `warn`
      « connexion refusée : ni proxy HTTPS ni local » porte `ip=<adresse du pair>` : c'est l'adresse à poser, **sauf
      si c'est une passerelle Docker `172.x.0.1`** (voir l'interdiction au point 4) ;

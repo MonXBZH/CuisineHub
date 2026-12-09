@@ -416,11 +416,35 @@ async fn security_headers_present() {
         assert_eq!(header_of(h, "cache-control"), "no-store");
         assert_eq!(
             header_of(h, "content-security-policy"),
-            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         );
         assert_eq!(header_of(h, "referrer-policy"), "same-origin");
         assert_eq!(header_of(h, "x-content-type-options"), "nosniff");
+        assert_eq!(
+            header_of(h, "permissions-policy"),
+            "camera=(), microphone=(), geolocation=()"
+        );
+        assert_eq!(header_of(h, "cross-origin-opener-policy"), "same-origin");
     }
+}
+
+#[tokio::test]
+async fn login_page_has_no_inline_style_and_its_sheet_is_public() {
+    let hub = hub();
+    let login = hub.send(PROXY_PEER, anonymous_get("/login")).await;
+    let page = text(login).await;
+    assert!(!page.contains("<style"), "{page}");
+    assert!(
+        page.contains("<link rel=\"stylesheet\" href=\"/login.css\">"),
+        "{page}"
+    );
+    let sheet = hub.send(PROXY_PEER, anonymous_get("/login.css")).await;
+    assert_eq!(sheet.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(sheet.headers(), "content-type"),
+        "text/css; charset=utf-8"
+    );
+    assert!(text(sheet).await.contains("color-scheme:dark"));
 }
 
 #[tokio::test]

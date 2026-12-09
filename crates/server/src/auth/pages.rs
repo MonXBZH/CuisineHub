@@ -1,4 +1,4 @@
-//! Pages HTML rendues par le serveur (sans JavaScript, CSS en ligne).
+//! Pages HTML rendues par le serveur (sans JavaScript ; leur CSS est servie par `/login.css`).
 
 use axum::response::Html;
 
@@ -13,6 +13,14 @@ input,button{box-sizing:border-box;width:100%;min-height:52px;margin:0 0 1rem;pa
 border-radius:10px;border:1px solid #3a3f47;background:#1f232a;color:inherit;font:inherit}\
 button{background:#3b82f6;border-color:#3b82f6;font-weight:600;cursor:pointer}\
 .error{background:#4a1f24;border:1px solid #8b3039;border-radius:10px;padding:.8rem .9rem;margin:0 0 1rem}";
+
+/// `GET /login.css` : la feuille des pages du serveur.
+pub async fn login_sheet() -> impl axum::response::IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        STYLE,
+    )
+}
 
 /// Échappe le texte inséré dans le HTML (contenu et attributs entre guillemets).
 fn escape(raw: &str) -> String {
@@ -34,7 +42,7 @@ fn layout(title: &str, body: &str) -> Html<String> {
     Html(format!(
         "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{title}</title><style>{STYLE}</style></head><body><main>{body}</main></body></html>"
+         <title>{title}</title><link rel=\"stylesheet\" href=\"/login.css\"></head><body><main>{body}</main></body></html>"
     ))
 }
 
