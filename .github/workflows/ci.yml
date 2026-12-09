@@ -7,6 +7,8 @@ on:
     branches: [dev]
   pull_request:
     branches: [main, dev]
+  # Permet de relancer la batterie à la main depuis l'onglet Actions, sans commit.
+  workflow_dispatch:
 # Chaque action est épinglée sur l'empreinte complète d'un commit (le tag en commentaire, tenu à jour par Dependabot) :
 # un tag déplacé ne peut pas changer le code qui s'exécute.
 permissions:
