@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use cuisine_core::{AISLES, Catalog, Product, ProductId, Qty, Unit, is_aisle, normalize};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
-use super::{StoreError, is_constraint, text_conversion_error};
+use super::{
+    LABEL_MAX_CHARS, StoreError, checked_text, free_id, is_constraint, text_conversion_error,
+};
 
 /// Produit à créer. Conditionnement et pas absents : défauts de l'unité.
 #[derive(Debug, Clone)]
@@ -47,14 +49,8 @@ pub struct ProductPatch {
     pub minimum: Option<Option<Qty>>,
 }
 
-/// Longueur maximale d'un nom, en caractères.
-const NAME_MAX_CHARS: usize = 80;
-
 /// Conservation la plus longue acceptée, en jours (cent ans).
 const SHELF_DAYS_MAX: u32 = 36_500;
-
-/// Tentatives de tirage d'un identifiant libre (2³² possibilités : une suffit en pratique).
-const ID_ATTEMPTS: usize = 8;
 
 /// Crée un produit ; identifiant `p-` suivi de 8 chiffres hexadécimaux aléatoires.
 ///
@@ -71,7 +67,7 @@ pub fn create(tx: &Transaction<'_>, new: &NewProduct) -> Result<ProductId, Store
     )?;
     let step = positive(new.step.unwrap_or(default_step(new.unit)), "pas")?;
     let shelf_days = checked_shelf_days(new.shelf_days)?;
-    let id = free_id(tx)?;
+    let id = ProductId::new(free_id(tx, "products", 'p')?);
     tx.execute(
         "INSERT INTO products
              (id, name, normalized, unit, aisle, pack, step, shelf_days, each_qty, minimum, created_at)
@@ -184,25 +180,7 @@ pub fn minimums(conn: &Connection) -> Result<BTreeMap<ProductId, Qty>, StoreErro
 
 /// Nom affiché, sans espaces autour ; 1 à 80 caractères sans caractère de contrôle.
 fn checked_name(name: &str) -> Result<&str, StoreError> {
-    let name = name.trim();
-    let chars = name.chars().count();
-    if chars == 0 || chars > NAME_MAX_CHARS {
-        return Err(StoreError::Invalid(format!(
-            "Le nom doit faire entre 1 et {NAME_MAX_CHARS} caractères."
-        )));
-    }
-    if name.chars().any(|c| c.is_control() || is_invisible(c)) {
-        return Err(StoreError::Invalid(
-            "Le nom contient un caractère non autorisé.".to_owned(),
-        ));
-    }
-    Ok(name)
-}
-
-/// Caractères invisibles ou de contrôle du sens d'écriture : un nom qui s'affiche pareil qu'un
-/// autre sans être égal tromperait l'unicité et l'écran.
-fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    checked_text(name, "Le nom", LABEL_MAX_CHARS)
 }
 
 fn checked_shelf_days(days: Option<u32>) -> Result<Option<u32>, StoreError> {
@@ -284,25 +262,6 @@ fn duplicate_or(conn: &Connection, key: &str, err: rusqlite::Error) -> StoreErro
         Ok(None) => StoreError::Db(err),
         Err(read) => StoreError::Db(read),
     }
-}
-
-fn free_id(conn: &Connection) -> Result<ProductId, StoreError> {
-    for _ in 0..ID_ATTEMPTS {
-        let mut bytes = [0_u8; 4];
-        getrandom::fill(&mut bytes).map_err(StoreError::Random)?;
-        let id = ProductId::new(format!("p-{:08x}", u32::from_be_bytes(bytes)));
-        let taken: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM products WHERE id = ?1)",
-            [id.as_str()],
-            |row| row.get(0),
-        )?;
-        if !taken {
-            return Ok(id);
-        }
-    }
-    Err(StoreError::Invalid(
-        "Aucun identifiant libre, réessaie.".to_owned(),
-    ))
 }
 
 const fn default_pack(unit: Unit) -> Qty {

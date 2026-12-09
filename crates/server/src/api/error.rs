@@ -48,6 +48,7 @@ impl From<StoreError> for ApiError {
             })),
             StoreError::NotFound => Self::NotFound,
             StoreError::Invalid(message) => Self::Invalid(message),
+            StoreError::Conflict(message) => Self::Conflict(Box::new(body(&message))),
             // SQLITE_BUSY compris : la base n'a pas pu servir, le client réessaie.
             StoreError::Db(err) => {
                 tracing::error!(error = %err, "base de données");

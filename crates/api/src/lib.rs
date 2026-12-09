@@ -6,7 +6,7 @@
 //! dans l'unité du produit ; renvoyées déjà formatées (`Qty::display`).
 
 use chrono::NaiveDate;
-pub use cuisine_core::{CardId, ProductId, StepDirection, Unit};
+pub use cuisine_core::{Availability, CardId, ProductId, RecipeId, StepDirection, Unit};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Partie de l'état qui a changé, annoncée par l'événement SSE `changed` de `GET /api/events`.
@@ -248,6 +248,106 @@ pub struct CardView {
     pub unit: Unit,
     /// Quantité de la carte, formatée.
     pub qty_text: String,
+}
+
+/// `POST /api/recipes` et `PUT /api/recipes/{id}` : recette saisie à la main.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeInput {
+    /// Titre (1 à 80 caractères).
+    pub title: String,
+    /// Nombre de parts de référence des quantités (1 à 100).
+    pub servings: u32,
+    /// Durée indicative en minutes (0 à 1 440).
+    pub minutes: u32,
+    /// Ingrédients, dans l'ordre (50 au plus).
+    pub ingredients: Vec<IngredientInput>,
+    /// Étapes, dans l'ordre (50 au plus, 2 000 caractères chacune).
+    pub steps: Vec<String>,
+}
+
+/// Ingrédient saisi : suivi (`product` + `amount`, lu dans l'unité du produit) ou non suivi
+/// (`label` seul).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngredientInput {
+    /// Libellé (« 1 pincée de sel »).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Produit suivi en stock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<ProductId>,
+    /// Quantité pour les parts de la recette (« 600 g »).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<String>,
+}
+
+/// Ligne de `GET /api/recipes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeSummary {
+    /// Identifiant.
+    pub id: RecipeId,
+    /// Titre.
+    pub title: String,
+    /// Parts de la recette.
+    pub servings: u32,
+    /// Disponibilité pour ces parts.
+    pub availability: Availability,
+}
+
+/// `GET /api/recipes/{id}?servings=N` : recette recalculée pour N parts (sans rien enregistrer).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeView {
+    /// Identifiant.
+    pub id: RecipeId,
+    /// Titre.
+    pub title: String,
+    /// Parts demandées (celles de la recette par défaut).
+    pub servings: u32,
+    /// Durée indicative en minutes.
+    pub minutes: u32,
+    /// Ingrédients, quantités recalculées pour `servings`.
+    pub ingredients: Vec<IngredientView>,
+    /// Étapes.
+    pub steps: Vec<String>,
+    /// Disponibilité pour `servings` parts.
+    pub availability: Availability,
+}
+
+/// Ingrédient affiché. Les quantités ne concernent que les ingrédients suivis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngredientView {
+    /// Libellé, ou nom du produit s'il n'y en a pas.
+    pub text: String,
+    /// Produit suivi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<ProductId>,
+    /// Quantité nécessaire, formatée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qty_text: Option<String>,
+    /// Quantité en stock, formatée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub have_text: Option<String>,
+    /// Ce qui manque, formaté ; absent si le stock suffit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_text: Option<String>,
+}
+
+/// `POST /api/recipes/{id}/cook`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CookRequest {
+    /// Parts cuisinées (1 à 100).
+    pub servings: u32,
+}
+
+/// Réponse de la cuisson : `POST /api/cook/{undo}/undo` l'annule pendant `seconds` secondes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cooked {
+    /// Identifiant de la cuisson, pour l'annuler.
+    pub undo: i64,
+    /// Délai d'annulation accepté par le serveur.
+    pub seconds: u32,
 }
 
 #[cfg(test)]

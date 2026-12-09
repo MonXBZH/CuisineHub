@@ -1,4 +1,4 @@
-//! API JSON `/api/…` de l'écran : produits, stock, cartes rapides et temps réel.
+//! API JSON `/api/…` de l'écran : produits, stock, cartes rapides, recettes et temps réel.
 //!
 //! Montée derrière `require_session` (401 sans session, contrôle `Origin` des méthodes non
 //! sûres). Les types échangés sont ceux de `cuisine-api`. Journaux : identifiants seulement,
@@ -8,6 +8,7 @@ mod cards;
 mod error;
 mod events;
 mod products;
+mod recipes;
 mod stock;
 
 use std::time::SystemTime;
@@ -40,6 +41,15 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/cards", get(cards::list))
         .route("/cards/{id}/use", post(cards::use_card))
         .route("/cards/{id}/step", post(cards::step))
+        .route("/recipes", get(recipes::list).post(recipes::create))
+        .route(
+            "/recipes/{id}",
+            get(recipes::get)
+                .put(recipes::update)
+                .delete(recipes::delete),
+        )
+        .route("/recipes/{id}/cook", post(recipes::cook))
+        .route("/cook/{undo}/undo", post(recipes::undo))
         .route("/events", get(events::stream))
         // Sans repli propre, une adresse inconnue tomberait sur les fichiers de l'écran.
         .fallback(|| async { ApiError::NotFound })

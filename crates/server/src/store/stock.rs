@@ -1,8 +1,10 @@
 //! Stock en base : chaque écriture relit la ligne du produit, applique la règle de
 //! `cuisine_core::Stock` et réécrit le résultat.
 
+use std::num::NonZeroU32;
+
 use chrono::{Datelike, NaiveDate};
-use cuisine_core::{Catalog, ProductId, Qty, Stock, StockEntry};
+use cuisine_core::{Catalog, ProductId, Qty, Recipe, Stock, StockEntry};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction};
 
 use super::{StoreError, text_conversion_error};
@@ -50,6 +52,24 @@ pub fn remove(tx: &Transaction<'_>, product: &ProductId, qty: Qty) -> Result<Qty
     let mut stock = load_one(tx, product)?;
     let removed = stock.remove(product, qty);
     write_one(tx, &stock, product)?;
+    Ok(removed)
+}
+
+/// Retire ce qu'a consommé `recipe` pour `servings` parts (`Stock::cook`, jamais sous zéro) ;
+/// renvoie les quantités réellement retirées.
+///
+/// # Errors
+/// Si la base échoue.
+pub fn cook(
+    tx: &Transaction<'_>,
+    recipe: &Recipe,
+    servings: NonZeroU32,
+) -> Result<Vec<(ProductId, Qty)>, StoreError> {
+    let mut stock = load(tx)?;
+    let removed = stock.cook(recipe, servings);
+    for (product, _) in &removed {
+        write_one(tx, &stock, product)?;
+    }
     Ok(removed)
 }
 

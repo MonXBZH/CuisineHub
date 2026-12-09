@@ -8,6 +8,7 @@
 
 pub mod cards;
 pub mod products;
+pub mod recipes;
 pub mod stock;
 
 use cuisine_core::ProductId;
@@ -26,6 +27,10 @@ pub enum StoreError {
     /// L'élément demandé n'existe pas.
     #[error("élément introuvable")]
     NotFound,
+    /// Action refusée dans l'état présent (409) ; le message, en français, peut être montré tel
+    /// quel.
+    #[error("{0}")]
+    Conflict(String),
     /// Saisie refusée ; le message, en français, peut être montré tel quel.
     #[error("{0}")]
     Invalid(String),
@@ -35,6 +40,57 @@ pub enum StoreError {
     /// Le hasard système (identifiants) ne répond pas.
     #[error("hasard système indisponible : {0}")]
     Random(getrandom::Error),
+}
+
+/// Longueur maximale d'un nom, d'un titre ou d'un libellé, en caractères.
+const LABEL_MAX_CHARS: usize = 80;
+
+/// Tentatives de tirage d'un identifiant libre (2³² possibilités : une suffit en pratique).
+const ID_ATTEMPTS: usize = 8;
+
+/// Texte saisi sans espaces autour : 1 à `max_chars` caractères, sans caractère de contrôle ni
+/// invisible ; `what` commence le message de refus (« Le nom »).
+fn checked_text<'a>(text: &'a str, what: &str, max_chars: usize) -> Result<&'a str, StoreError> {
+    let text = text.trim();
+    let chars = text.chars().count();
+    if chars == 0 || chars > max_chars {
+        return Err(StoreError::Invalid(format!(
+            "{what} doit faire entre 1 et {max_chars} caractères."
+        )));
+    }
+    if text.chars().any(|c| c.is_control() || is_invisible(c)) {
+        return Err(StoreError::Invalid(format!(
+            "{what} contient un caractère non autorisé."
+        )));
+    }
+    Ok(text)
+}
+
+/// Caractères invisibles ou de contrôle du sens d'écriture : un nom qui s'affiche pareil qu'un
+/// autre sans être égal tromperait l'unicité et l'écran.
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Identifiant libre de `table` : `prefix`, un tiret et 8 chiffres hexadécimaux aléatoires.
+fn free_id(conn: &rusqlite::Connection, table: &str, prefix: char) -> Result<String, StoreError> {
+    for _ in 0..ID_ATTEMPTS {
+        let mut bytes = [0_u8; 4];
+        getrandom::fill(&mut bytes).map_err(StoreError::Random)?;
+        let id = format!("{prefix}-{:08x}", u32::from_be_bytes(bytes));
+        // `table` est toujours une constante du code, jamais une saisie.
+        let taken: bool = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id = ?1)"),
+            [&id],
+            |row| row.get(0),
+        )?;
+        if !taken {
+            return Ok(id);
+        }
+    }
+    Err(StoreError::Invalid(
+        "Aucun identifiant libre, réessaie.".to_owned(),
+    ))
 }
 
 /// Vrai si `err` est la violation de contrainte SQLite `code` (code étendu, ex.
