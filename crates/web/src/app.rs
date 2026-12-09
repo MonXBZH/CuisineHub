@@ -60,6 +60,7 @@ pub fn App() -> impl IntoView {
     let feedback = Feedback::default();
     let stock = Data::new(feedback);
     stock.reload(None);
+    stock.reread_when_back();
     events::listen(Rc::new(move |changed| stock.reload(changed)));
     // L'écran vit autant que la page : l'écouteur n'est jamais retiré.
     let _listener =

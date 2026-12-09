@@ -63,6 +63,11 @@ pub async fn put<T: DeserializeOwned>(path: String, body: impl Serialize) -> Res
     send(Method::PUT, &path, Some(body)).await
 }
 
+/// `PATCH /api{path}` avec un corps JSON.
+pub async fn patch<T: DeserializeOwned>(path: String, body: impl Serialize) -> Result<T, Failure> {
+    send(Method::PATCH, &path, Some(body)).await
+}
+
 /// `POST /api{path}` dont seul le succès compte (204, ou corps ignoré).
 pub async fn post_done(path: String, body: Option<impl Serialize>) -> Result<(), Failure> {
     accept(Method::POST, &path, body).await.map(drop)

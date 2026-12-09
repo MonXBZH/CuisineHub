@@ -52,12 +52,17 @@ h3 { font-size: 17px; margin: 18px 0 8px; color: var(--dim); font-weight: 600; t
 .line .ctl { grid-area: ctl; display: flex; gap: 8px; }
 .line .tags { grid-area: tags; display: flex; gap: 8px; flex-wrap: wrap; }
 .line .expiry { grid-area: expiry; justify-self: end; color: var(--dim); font-size: 16px; display: flex; align-items: center; gap: 8px; }
-.line.zero { opacity: .45; }
+.line.zero > :not(.edit) { opacity: .45; }
 .qty { min-height: 52px; min-width: 96px; padding: 0 12px; border-radius: var(--r); border: 1px dashed var(--line); background: transparent; color: var(--text); font: inherit; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; }
 .fix { display: flex; gap: 8px; flex-wrap: wrap; }
 .fix .amount { width: 8em; }
 .tag { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; background: var(--panel2); color: var(--dim); }
 .tag.warn { background: #45331a; color: var(--warn); }
+.btn.small { min-height: 44px; padding: 0 14px; font-size: 15px; }
+.line .edit { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 10px; }
+.line .edit h3 { margin-top: 0; }
+.field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 12em; color: var(--dim); font-size: 15px; }
+.field input, .field select { color: var(--text); font-size: 19px; }
 
 /* Onglet Recettes (spec §5.3). */
 .btn.danger { background: var(--bad); border-color: var(--bad); color: #2a0808; }

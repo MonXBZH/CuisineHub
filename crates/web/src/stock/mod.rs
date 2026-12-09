@@ -1,10 +1,12 @@
-//! Onglet Stock : rayons, recherche, cartes rapides, ajout, −/+, correction, péremption.
+//! Onglet Stock : rayons, recherche, cartes rapides, ajout, −/+, correction, péremption, fiche
+//! « Produit ».
 //! L'écran envoie les actions et relit ce que le serveur renvoie : rien n'est compté ici.
 
 mod add;
 mod cards;
 mod forms;
 mod lines;
+mod product;
 mod search;
 
 use leptos::prelude::*;

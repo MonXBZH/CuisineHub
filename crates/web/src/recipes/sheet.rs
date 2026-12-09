@@ -1,7 +1,8 @@
 //! Fiche d'une recette : parts −/+ (le serveur recalcule), ingrédients, étapes, actions.
 
 use cuisine_api::{
-    Availability, CookRequest, Cooked, IngredientView, RecipeId, RecipeInput, RecipeShopping, Topic,
+    Availability, CookRequest, Cooked, IngredientView, RecipeAdded, RecipeId, RecipeInput,
+    RecipeShopping, Topic,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -145,7 +146,7 @@ fn Stepper(data: Data) -> impl IntoView {
 #[component]
 fn CookActions(data: Data) -> impl IntoView {
     let busy = RwSignal::new(false);
-    let added = RwSignal::new(None::<u32>);
+    let added = RwSignal::new(None::<String>);
     // D'autres parts : « Ajouté aux courses pour N parts » ne vaut plus.
     Effect::new(move |previous: Option<u32>| {
         let now = servings(data);
@@ -175,14 +176,14 @@ fn CookActions(data: Data) -> impl IntoView {
         };
         added.set(None);
         data.act_with(
-            api::post_done(
+            api::post::<RecipeAdded>(
                 format!("/recipes/{id}/shopping"),
-                Some(RecipeShopping { servings }),
+                RecipeShopping { servings },
             ),
             &[Topic::Shopping],
             move |done| {
                 busy.set(false);
-                added.set(done.map(|()| servings));
+                added.set(done.map(|done| added_text(done.added, servings)));
             },
         );
     };
@@ -196,10 +197,17 @@ fn CookActions(data: Data) -> impl IntoView {
         {move || {
             added
                 .get()
-                .map(|n| {
-                    view! { <p class="hint" role="status">{format!("Ajouté aux courses pour {n} parts.")}</p> }
-                })
+                .map(|text| view! { <p class="hint" role="status">{text}</p> })
         }}
+    }
+}
+
+/// Réponse à « Ajouter aux courses » : `added` lignes ajoutées pour `servings` parts.
+fn added_text(added: u32, servings: u32) -> String {
+    if added == 0 {
+        "Rien à ajouter.".to_owned()
+    } else {
+        format!("Ajouté aux courses pour {servings} parts.")
     }
 }
 
@@ -288,6 +296,12 @@ fn ingredient(item: IngredientView) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_nothing_says_so() {
+        assert_eq!(added_text(0, 4), "Rien à ajouter.");
+        assert_eq!(added_text(2, 4), "Ajouté aux courses pour 4 parts.");
+    }
 
     #[test]
     fn stepper_stays_within_one_to_a_hundred() {

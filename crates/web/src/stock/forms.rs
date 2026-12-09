@@ -1,7 +1,7 @@
 //! Saisies de l'onglet Stock mises en forme de requête : le serveur valide tout le reste.
 
 use chrono::{NaiveDate, ParseError};
-use cuisine_api::{NewProduct, Unit};
+use cuisine_api::{NewProduct, ProductPatch, ProductView, Unit};
 use cuisine_core::amount_for;
 
 /// Format d'un champ `<input type="date">`.
@@ -31,6 +31,69 @@ pub fn new_product(name: &str, unit: &str, aisle: &str, minimum: &str) -> NewPro
         each: None,
         minimum: (!minimum.is_empty()).then(|| minimum.to_owned()),
     }
+}
+
+/// Champs de la fiche « Produit », tels que saisis.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProductFields {
+    /// Nom.
+    pub name: String,
+    /// Rayon.
+    pub aisle: String,
+    /// Conditionnement (« 250 g »).
+    pub pack: String,
+    /// Pas des −/+.
+    pub step: String,
+    /// Conservation en jours ; vide : inconnue.
+    pub shelf_days: String,
+    /// Minimum à garder ; vide : aucun.
+    pub minimum: String,
+}
+
+impl ProductFields {
+    /// Champs préremplis avec le produit tel que le serveur l'affiche.
+    pub fn of(product: &ProductView) -> Self {
+        Self {
+            name: product.name.clone(),
+            aisle: product.aisle.clone(),
+            pack: product.pack.clone(),
+            step: product.step.clone(),
+            shelf_days: product.shelf_days.map_or_default(|d| d.to_string()),
+            minimum: product.minimum.clone().unwrap_or_default(),
+        }
+    }
+}
+
+/// `PATCH /api/products/{id}` : seuls les champs changés partent (un texte affiché arrondi,
+/// « 1,3 kg » pour 1 250 g, renvoyé tel quel changerait le produit) ; un champ facultatif vidé
+/// est retiré. Le serveur juge le reste.
+pub fn product_patch(
+    current: &ProductView,
+    fields: &ProductFields,
+) -> Result<ProductPatch, String> {
+    let before = ProductFields::of(current);
+    let changed = |now: &str, was: &str| {
+        let now = now.trim();
+        (now != was).then(|| now.to_owned())
+    };
+    let optional = |text: String| (!text.is_empty()).then_some(text);
+    let shelf_days = changed(&fields.shelf_days, &before.shelf_days)
+        .map(|days| {
+            optional(days)
+                .map(|days| days.parse::<u32>())
+                .transpose()
+                .map_err(|_| "La conservation se compte en jours (ex. 7).".to_owned())
+        })
+        .transpose()?;
+    Ok(ProductPatch {
+        name: changed(&fields.name, &before.name),
+        aisle: changed(&fields.aisle, &before.aisle),
+        pack: changed(&fields.pack, &before.pack),
+        step: changed(&fields.step, &before.step),
+        shelf_days,
+        each: None,
+        minimum: changed(&fields.minimum, &before.minimum).map(optional),
+    })
 }
 
 /// Quantité lisible dans l'unité d'un produit pas encore créé, lue comme le serveur la lira
@@ -106,6 +169,78 @@ mod tests {
         assert_eq!(
             check_amount("0 kg", Unit::G),
             Err("La quantité doit être supérieure à zéro.".to_owned())
+        );
+    }
+
+    fn butter() -> ProductView {
+        ProductView {
+            id: cuisine_api::ProductId::new("p-1"),
+            name: "Beurre".to_owned(),
+            unit: Unit::G,
+            aisle: "Crèmerie".to_owned(),
+            pack: "1 kg".to_owned(),
+            pack_qty: cuisine_api::Qty::units(1000),
+            step: "100 g".to_owned(),
+            shelf_days: Some(30),
+            each: None,
+            minimum: None,
+        }
+    }
+
+    #[test]
+    fn untouched_fields_are_not_sent() {
+        let butter = butter();
+        let fields = ProductFields::of(&butter);
+        assert_eq!(fields.pack, "1 kg");
+        assert_eq!(fields.shelf_days, "30");
+        assert_eq!(fields.minimum, "");
+        assert_eq!(product_patch(&butter, &fields), Ok(ProductPatch::default()));
+    }
+
+    #[test]
+    fn changed_fields_are_sent_trimmed_and_emptied_ones_removed() {
+        let butter = butter();
+        let fields = ProductFields {
+            name: " Beurre doux ".to_owned(),
+            aisle: "Épicerie".to_owned(),
+            pack: " 250 g ".to_owned(),
+            step: "100 g".to_owned(),
+            shelf_days: " ".to_owned(),
+            minimum: "500 g".to_owned(),
+        };
+        assert_eq!(
+            product_patch(&butter, &fields),
+            Ok(ProductPatch {
+                name: Some("Beurre doux".to_owned()),
+                aisle: Some("Épicerie".to_owned()),
+                pack: Some("250 g".to_owned()),
+                step: None,
+                shelf_days: Some(None),
+                each: None,
+                minimum: Some(Some("500 g".to_owned())),
+            })
+        );
+        let mut with_minimum = butter;
+        with_minimum.minimum = Some("500 g".to_owned());
+        let cleared = ProductFields {
+            minimum: String::new(),
+            shelf_days: "7".to_owned(),
+            ..ProductFields::of(&with_minimum)
+        };
+        let patch = product_patch(&with_minimum, &cleared).expect("lisible");
+        assert_eq!(patch.minimum, Some(None));
+        assert_eq!(patch.shelf_days, Some(Some(7)));
+    }
+
+    #[test]
+    fn unreadable_shelf_days_are_refused_before_sending() {
+        let fields = ProductFields {
+            shelf_days: "une semaine".to_owned(),
+            ..ProductFields::of(&butter())
+        };
+        assert_eq!(
+            product_patch(&butter(), &fields),
+            Err("La conservation se compte en jours (ex. 7).".to_owned())
         );
     }
 

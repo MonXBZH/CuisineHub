@@ -5,6 +5,8 @@ use cuisine_api::{Bought, DetailLine, FreeItem, ShoppingView, ToBuy};
 
 /// Titre de la section des achats.
 pub const BOUGHT: &str = "Acheté";
+/// Titre des lignes de recettes que le stock couvre déjà.
+pub const COVERED: &str = "Couvert par le stock";
 
 /// Ligne de la liste.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,19 +15,32 @@ pub enum Row {
     Product(ToBuy),
     /// Article libre à acheter.
     Free(FreeItem),
-    /// Titre de section.
+    /// Titre de section avec « Vider » (« Acheté »).
     Heading(&'static str),
+    /// Titre de section seul.
+    Section(&'static str),
+    /// Ligne de recette couverte par le stock, à retirer si on veut.
+    Covered(DetailLine),
     /// Achat, barré.
     Bought(Bought),
 }
 
-/// Produits (ordre du serveur : rayon puis nom), articles libres, puis « Acheté » s'il y en a.
+/// Produits (ordre du serveur : rayon puis nom), articles libres, lignes couvertes par le
+/// stock, puis « Acheté » ; une section vide n'a pas de titre.
 pub fn rows(view: &ShoppingView) -> Vec<Row> {
     let products = view.to_buy.iter().cloned().map(Row::Product);
     let free = view.free.iter().cloned().map(Row::Free);
+    let section = (!view.covered.is_empty()).then_some(Row::Section(COVERED));
+    let covered = view.covered.iter().cloned().map(Row::Covered);
     let heading = (!view.bought.is_empty()).then_some(Row::Heading(BOUGHT));
     let bought = view.bought.iter().cloned().map(Row::Bought);
-    products.chain(free).chain(heading).chain(bought).collect()
+    products
+        .chain(free)
+        .chain(section)
+        .chain(covered)
+        .chain(heading)
+        .chain(bought)
+        .collect()
 }
 
 /// Clé d'une ligne : elle change avec tout ce que la ligne affiche.
@@ -35,6 +50,8 @@ pub fn row_key(row: &Row) -> String {
         Row::Product(item) => format!("produit|{item:?}"),
         Row::Free(item) => format!("libre|{}|{}", item.id, item.label),
         Row::Heading(title) => format!("titre|{title}"),
+        Row::Section(title) => format!("section|{title}"),
+        Row::Covered(line) => format!("couvert|{line:?}"),
         Row::Bought(item) => format!("achat|{item:?}"),
     }
 }
@@ -100,6 +117,38 @@ mod tests {
             name: "Pommes de terre".to_owned(),
             qty_text: Some("2,5 kg".to_owned()),
         }
+    }
+
+    fn covered_gratin() -> DetailLine {
+        DetailLine {
+            label: "Lait — Gratin dauphinois, 6 parts".to_owned(),
+            qty_text: "1 L".to_owned(),
+            item: Some(9),
+        }
+    }
+
+    #[test]
+    fn lines_covered_by_stock_come_under_their_heading_before_bought() {
+        let view = ShoppingView {
+            to_buy: vec![],
+            covered: vec![covered_gratin()],
+            free: vec![sponges()],
+            bought: vec![potatoes()],
+        };
+        assert_eq!(
+            rows(&view),
+            [
+                Row::Free(sponges()),
+                Row::Section(COVERED),
+                Row::Covered(covered_gratin()),
+                Row::Heading(BOUGHT),
+                Row::Bought(potatoes()),
+            ]
+        );
+        assert_ne!(
+            row_key(&Row::Covered(covered_gratin())),
+            row_key(&Row::Section(COVERED))
+        );
     }
 
     #[test]

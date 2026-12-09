@@ -14,11 +14,46 @@ use serde::de::DeserializeOwned;
 use crate::api::{self, Failure, Feedback};
 use crate::recipes::Countdown;
 
+/// Où en est la lecture d'une partie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Status {
+    /// Jamais lue, lecture en cours.
+    Loading,
+    /// Jamais lue : sa dernière lecture a échoué. Relue quand le serveur répond de nouveau.
+    Unread,
+    /// Lue au moins une fois.
+    Loaded,
+}
+
+/// État d'une partie : `loaded` (une valeur est là), `failed` (sa dernière lecture a échoué).
+fn status(loaded: bool, failed: bool) -> Status {
+    match (loaded, failed) {
+        (true, _) => Status::Loaded,
+        (false, true) => Status::Unread,
+        (false, false) => Status::Loading,
+    }
+}
+
+/// Vrai quand le bandeau « serveur absent » vient de disparaître (le serveur répond de nouveau).
+fn banner_cleared(was: Option<bool>, now: bool) -> bool {
+    was == Some(true) && !now
+}
+
 /// Une partie relue en entier sur le serveur.
 pub(crate) struct Part<T: Send + Sync + 'static> {
     pub(crate) value: RwSignal<Option<T>>,
-    /// Numéro de la dernière lecture partie : une réponse plus ancienne arrivée après est ignorée.
-    sequence: StoredValue<u32>,
+    /// Lecture en cours et issue de la précédente (un seul signal : `Data` reste petit).
+    reads: RwSignal<Reads>,
+}
+
+/// Lectures d'une partie.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reads {
+    /// Numéro de la dernière lecture partie : une réponse plus ancienne arrivée après est
+    /// ignorée. Changé sans prévenir personne (seul `failed` s'affiche).
+    sequence: u32,
+    /// Vrai si la dernière lecture a échoué.
+    failed: bool,
 }
 
 impl<T: Send + Sync + 'static> Clone for Part<T> {
@@ -33,8 +68,16 @@ impl<T: DeserializeOwned + Send + Sync + 'static> Part<T> {
     fn new() -> Self {
         Self {
             value: RwSignal::new(None),
-            sequence: StoredValue::new(0),
+            reads: RwSignal::new(Reads::default()),
         }
+    }
+
+    /// Où en est la lecture (suivi réactif).
+    pub(crate) fn status(self) -> Status {
+        status(
+            self.value.with(Option::is_some),
+            self.reads.with(|r| r.failed),
+        )
     }
 
     pub(crate) fn fetch(self, path: &str, feedback: Feedback) {
@@ -48,13 +91,18 @@ impl<T: DeserializeOwned + Send + Sync + 'static> Part<T> {
         feedback: Feedback,
         refused: impl FnOnce(Failure) + 'static,
     ) {
-        self.sequence.update_value(|n| *n = n.wrapping_add(1));
-        let ticket = self.sequence.get_value();
+        self.reads
+            .update_untracked(|r| r.sequence = r.sequence.wrapping_add(1));
+        let ticket = self.reads.with_untracked(|r| r.sequence);
         let path = path.to_owned();
         spawn_local(async move {
             let result = api::get::<T>(&path).await;
-            if self.sequence.get_value() != ticket {
+            if self.reads.with_untracked(|r| r.sequence) != ticket {
                 return;
+            }
+            let failed = result.is_err();
+            if self.reads.with_untracked(|r| r.failed) != failed {
+                self.reads.update(|r| r.failed = failed);
             }
             match result {
                 Err(failure @ Failure::Refused(_)) => refused(failure),
@@ -106,21 +154,49 @@ impl Data {
 
     /// Relit ce que `changed` touche (`None` : tout).
     pub fn reload(self, changed: Option<Topic>) {
-        if needs(changed, Topic::Stock) {
-            self.stock.fetch("/stock", self.feedback);
+        for part in Topic::ALL {
+            if needs(changed, part) {
+                self.fetch(part);
+            }
         }
-        if needs(changed, Topic::Cards) {
-            self.cards.fetch("/cards", self.feedback);
-        }
-        if needs(changed, Topic::Products) {
-            self.products.fetch("/products", self.feedback);
-        }
-        if needs(changed, Topic::Recipes) {
-            self.recipes.fetch("/recipes", self.feedback);
-            self.fetch_recipe();
-        }
-        if needs(changed, Topic::Shopping) {
-            self.shopping.fetch("/shopping", self.feedback);
+    }
+
+    /// Relit chaque partie jamais lue dès que le bandeau disparaît (le serveur répond de
+    /// nouveau) : sans cela, elle resterait sur « Chargement… » jusqu'au prochain changement.
+    pub fn reread_when_back(self) {
+        Effect::new(move |was: Option<bool>| {
+            let banner = self.feedback.banner.get();
+            if banner_cleared(was, banner) {
+                for part in Topic::ALL {
+                    if self.status_untracked(part) == Status::Unread {
+                        self.fetch(part);
+                    }
+                }
+            }
+            banner
+        });
+    }
+
+    fn status_untracked(self, part: Topic) -> Status {
+        untrack(|| match part {
+            Topic::Stock => self.stock.status(),
+            Topic::Cards => self.cards.status(),
+            Topic::Products => self.products.status(),
+            Topic::Recipes => self.recipes.status(),
+            Topic::Shopping => self.shopping.status(),
+        })
+    }
+
+    fn fetch(self, part: Topic) {
+        match part {
+            Topic::Stock => self.stock.fetch("/stock", self.feedback),
+            Topic::Cards => self.cards.fetch("/cards", self.feedback),
+            Topic::Products => self.products.fetch("/products", self.feedback),
+            Topic::Recipes => {
+                self.recipes.fetch("/recipes", self.feedback);
+                self.fetch_recipe();
+            }
+            Topic::Shopping => self.shopping.fetch("/shopping", self.feedback),
         }
     }
 
@@ -182,6 +258,27 @@ fn needs(changed: Option<Topic>, part: Topic) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_part_whose_own_read_failed_is_reread_and_said_unread() {
+        assert_eq!(status(false, false), Status::Loading);
+        assert_eq!(status(false, true), Status::Unread);
+        // Une partie lue garde ce qu'elle montre, même si une relecture a échoué.
+        assert_eq!(status(true, true), Status::Loaded);
+        assert_eq!(status(true, false), Status::Loaded);
+    }
+
+    #[test]
+    fn unread_parts_are_reread_when_the_banner_goes_away() {
+        assert!(banner_cleared(Some(true), false));
+        assert!(
+            !banner_cleared(None, false),
+            "premier passage : rien à relire"
+        );
+        assert!(!banner_cleared(Some(false), false));
+        assert!(!banner_cleared(Some(true), true));
+        assert!(!banner_cleared(Some(false), true));
+    }
 
     #[test]
     fn a_change_reloads_its_part_and_products_reload_their_views() {

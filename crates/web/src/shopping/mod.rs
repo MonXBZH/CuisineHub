@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use cuisine_api::{ProductId, Qty, ShoppingView, Topic};
 use leptos::prelude::*;
 
-use crate::data::Data;
+use crate::data::{Data, Status};
 use add::ShoppingAdd;
 use list::{Row, row_key};
-use rows::{BoughtHeading, BoughtRow, FreeRow, ProductRow};
+use rows::{BoughtHeading, BoughtRow, CoveredRow, FreeRow, ProductRow};
 
 /// Ce que change une action sur la liste seule.
 const SHOPPING: &[Topic] = &[Topic::Shopping];
@@ -77,8 +77,8 @@ pub fn ShoppingTab(data: Data) -> impl IntoView {
             .with(|view| view.as_ref().map(list::rows))
     });
     let empty = move || match shown.get() {
-        // Première lecture échouée : le bandeau le dit, la reconnexion relira la liste.
-        None if data.feedback.banner.get() => Some("Liste pas encore lue."),
+        // Première lecture échouée : relue dès que le serveur répond de nouveau.
+        None if data.shopping.status() == Status::Unread => Some("Liste pas encore lue."),
         None => Some("Chargement…"),
         Some(rows) if rows.is_empty() => {
             Some("Rien à acheter : ajoute un article avec « + Ajouter ».")
@@ -107,6 +107,8 @@ pub fn ShoppingTab(data: Data) -> impl IntoView {
                     Row::Product(item) => view! { <ProductRow data item ui /> }.into_any(),
                     Row::Free(item) => view! { <FreeRow data item /> }.into_any(),
                     Row::Heading(title) => view! { <BoughtHeading data title /> }.into_any(),
+                    Row::Section(title) => view! { <h3>{title}</h3> }.into_any(),
+                    Row::Covered(line) => view! { <CoveredRow data line /> }.into_any(),
                     Row::Bought(item) => view! { <BoughtRow data item /> }.into_any(),
                 }
             />

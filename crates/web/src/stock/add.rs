@@ -220,6 +220,14 @@ pub(crate) fn UnitAisle(unit: RwSignal<String>, aisle: RwSignal<String>) -> impl
                 .map(|(value, label)| view! { <option value=*value>{*label}</option> })
                 .collect_view()}
         </select>
+        <AisleSelect aisle />
+    }
+}
+
+/// Choix du rayon, dans l'ordre du magasin.
+#[component]
+pub(crate) fn AisleSelect(aisle: RwSignal<String>) -> impl IntoView {
+    view! {
         <select aria-label="Rayon" required bind:value=aisle>
             <option value="" disabled>
                 "Rayon…"

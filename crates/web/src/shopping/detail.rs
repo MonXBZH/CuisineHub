@@ -61,25 +61,30 @@ pub fn Detail(data: Data, item: ToBuy, ui: Ui) -> impl IntoView {
 /// Ligne du détail ; une ligne en attente (recette, ajout à la main) peut être retirée.
 #[component]
 fn Line(data: Data, line: DetailLine) -> impl IntoView {
-    let remove = line.item.map(|id| {
+    view! {
+        <li>
+            <span class="label">{line.label.clone()}</span>
+            <span class="q">{line.qty_text.clone()}</span>
+            {remove_button(data, &line)}
+        </li>
+    }
+}
+
+/// « Retirer » d'une ligne en attente ; rien pour une ligne calculée (minimum, stock).
+pub(super) fn remove_button(data: Data, line: &DetailLine) -> Option<impl IntoView + use<>> {
+    let label = format!("Retirer {}", detail_text(line));
+    line.item.map(|id| {
         view! {
             <button
                 class="btn"
                 type="button"
-                aria-label=format!("Retirer {}", detail_text(&line))
+                aria-label=label
                 on:click=move |_| data.act(api::delete(format!("/shopping/items/{id}")), SHOPPING)
             >
                 "Retirer"
             </button>
         }
-    });
-    view! {
-        <li>
-            <span class="label">{line.label.clone()}</span>
-            <span class="q">{line.qty_text.clone()}</span>
-            {remove}
-        </li>
-    }
+    })
 }
 
 /// −/+ de la quantité prise, d'un conditionnement à la fois.

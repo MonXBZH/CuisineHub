@@ -1,19 +1,22 @@
 //! Lignes du stock par rayon : quantité (touchée : correction directe), −/+, minimum ⚠,
-//! péremption modifiable, épuisés grisés.
+//! péremption modifiable, épuisés grisés, fiche « Produit ».
 
-use cuisine_api::{SetExpiry, SetStock, StepDirection, StepRequest, StockItem, Topic};
+use cuisine_api::{ProductId, SetExpiry, SetStock, StepDirection, StepRequest, StockItem, Topic};
 use leptos::prelude::*;
 
 use super::forms::{expiry_from_input, expiry_to_input};
+use super::product::ProductEditor;
 use super::search::{Row, row_key, rows};
 use crate::api;
-use crate::data::Data;
+use crate::data::{Data, Status};
 
 const STOCK: &[Topic] = &[Topic::Stock];
 
 /// Liste du stock filtrée par la recherche.
 #[component]
 pub fn StockList(data: Data, query: RwSignal<String>) -> impl IntoView {
+    // Hors des lignes : une ligne reconstruite (stock relu) garde sa fiche ouverte.
+    let editing = RwSignal::new(None::<ProductId>);
     let shown = Memo::new(move |_| {
         let query = query.get();
         data.stock
@@ -21,6 +24,7 @@ pub fn StockList(data: Data, query: RwSignal<String>) -> impl IntoView {
             .with(|stock| stock.as_ref().map(|stock| rows(stock, &query)))
     });
     let empty = move || match shown.get() {
+        None if data.stock.status() == Status::Unread => Some("Stock pas encore lu."),
         None => Some("Chargement…"),
         Some(rows) if rows.is_empty() && query.with(|q| q.trim().is_empty()) => {
             Some("Aucun produit : ajoute ce que tu as avec « + Ajouter ».")
@@ -37,7 +41,7 @@ pub fn StockList(data: Data, query: RwSignal<String>) -> impl IntoView {
                 key=row_key
                 children=move |row| match row {
                     Row::Aisle(aisle) => view! { <h3>{aisle}</h3> }.into_any(),
-                    Row::Item(item) => view! { <Line data item /> }.into_any(),
+                    Row::Item(item) => view! { <Line data item editing /> }.into_any(),
                 }
             />
         </div>
@@ -46,7 +50,7 @@ pub fn StockList(data: Data, query: RwSignal<String>) -> impl IntoView {
 
 /// Ligne d'un produit.
 #[component]
-fn Line(data: Data, item: StockItem) -> impl IntoView {
+fn Line(data: Data, item: StockItem, editing: RwSignal<Option<ProductId>>) -> impl IntoView {
     let path = format!("/stock/{}", item.product);
     let name = item.name;
     let step = {
@@ -103,6 +107,39 @@ fn Line(data: Data, item: StockItem) -> impl IntoView {
             </label>
         }
     });
+    let product = item.product.clone();
+    let is_editing = {
+        let product = product.clone();
+        move || editing.with(|open| open.as_ref() == Some(&product))
+    };
+    let toggle = {
+        let product = product.clone();
+        move |_| {
+            editing.update(|open| {
+                *open = if open.as_ref() == Some(&product) {
+                    None
+                } else {
+                    Some(product.clone())
+                };
+            });
+        }
+    };
+    let editor = {
+        let is_editing = is_editing.clone();
+        move || {
+            is_editing().then(|| {
+                // Hors suivi : relire le catalogue ne doit pas effacer la saisie en cours.
+                let current = data.products.value.with_untracked(|products| {
+                    products.iter().flatten().find(|p| p.id == product).cloned()
+                });
+                match current {
+                    Some(current) => view! { <ProductEditor data current editing /> }.into_any(),
+                    None => view! { <p class="hint edit">"Produit pas encore lu, réessaie."</p> }
+                        .into_any(),
+                }
+            })
+        }
+    };
     view! {
         <div class="line" class:zero=item.depleted>
             <span class="name">{name.clone()}</span>
@@ -131,8 +168,18 @@ fn Line(data: Data, item: StockItem) -> impl IntoView {
             </div>
             <span class="tags">
                 {item.depleted.then(|| view! { <span class="tag">"épuisé"</span> })} {minimum}
+                <button
+                    class="btn small"
+                    type="button"
+                    aria-label=format!("Modifier le produit : {name}")
+                    aria-expanded=move || is_editing().to_string()
+                    on:click=toggle
+                >
+                    "Produit"
+                </button>
             </span>
             {expiry}
+            {editor}
         </div>
     }
 }

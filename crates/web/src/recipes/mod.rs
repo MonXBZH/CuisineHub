@@ -9,7 +9,7 @@ mod toast;
 use cuisine_api::{RecipeId, RecipeInput, RecipeSummary};
 use leptos::prelude::*;
 
-use crate::data::Data;
+use crate::data::{Data, Status};
 use form::RecipeForm;
 use sheet::{RecipeSheet, badge};
 pub(crate) use toast::{CookToast, Countdown};
@@ -82,7 +82,11 @@ pub fn RecipesTab(data: Data) -> impl IntoView {
 #[component]
 fn RecipeList(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoView {
     let list = move || {
+        let unread = data.recipes.status() == Status::Unread;
         data.recipes.value.with(|list| match list.as_deref() {
+            None if unread => {
+                view! { <p class="empty">"Recettes pas encore lues."</p> }.into_any()
+            }
             None => view! { <p class="empty">"Chargement…"</p> }.into_any(),
             Some([]) => view! {
                 <p class="empty">"Aucune recette : ajoute la première avec « + Nouvelle recette »."</p>

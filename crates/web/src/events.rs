@@ -14,17 +14,10 @@ use web_sys::{EventSource, MessageEvent};
 const URL: &str = "/api/events";
 /// Attente avant de rouvrir un flux que le serveur a fermé (session, trop de flux, arrêt).
 const RETRY: Duration = Duration::from_secs(10);
-const TOPICS: [Topic; 5] = [
-    Topic::Stock,
-    Topic::Products,
-    Topic::Cards,
-    Topic::Recipes,
-    Topic::Shopping,
-];
 
 /// Partie nommée par la donnée d'un événement `changed`.
 fn topic(data: &str) -> Option<Topic> {
-    TOPICS.into_iter().find(|topic| topic.as_str() == data)
+    Topic::ALL.into_iter().find(|topic| topic.as_str() == data)
 }
 
 /// Relire tout à cette ouverture du flux ? Oui pour un flux recréé après une fermeture
@@ -93,7 +86,7 @@ mod tests {
 
     #[test]
     fn changed_data_names_a_topic() {
-        for t in TOPICS {
+        for t in Topic::ALL {
             assert_eq!(topic(t.as_str()), Some(t));
         }
         assert_eq!(topic("stock"), Some(Topic::Stock));

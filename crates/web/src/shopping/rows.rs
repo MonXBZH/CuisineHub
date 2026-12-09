@@ -1,10 +1,11 @@
-//! Lignes de la liste : produit (case et détail), article libre, achats barrés et « Vider ».
+//! Lignes de la liste : produit (case et détail), article libre, ligne couverte par le stock,
+//! achats barrés et « Vider ».
 
-use cuisine_api::{Bought, CheckProduct, FreeItem, ProductId, ToBuy};
+use cuisine_api::{Bought, CheckProduct, DetailLine, FreeItem, ProductId, ToBuy};
 use leptos::html::Input;
 use leptos::prelude::*;
 
-use super::detail::Detail;
+use super::detail::{Detail, remove_button};
 use super::list::packs_text;
 use super::{SHOPPING, SHOPPING_AND_STOCK, Ui};
 use crate::api;
@@ -132,6 +133,19 @@ pub fn FreeRow(data: Data, item: FreeItem) -> impl IntoView {
             >
                 "Retirer"
             </button>
+        </div>
+    }
+}
+
+/// Ligne de recette que le stock couvre déjà : rien à acheter, « Retirer » l'enlève de la liste.
+#[component]
+pub fn CoveredRow(data: Data, line: DetailLine) -> impl IntoView {
+    let remove = remove_button(data, &line);
+    view! {
+        <div class="shop-row">
+            <span class="name">{line.label}</span>
+            <span class="q">{line.qty_text}</span>
+            {remove}
         </div>
     }
 }

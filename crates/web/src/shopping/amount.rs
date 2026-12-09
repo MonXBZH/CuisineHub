@@ -43,17 +43,7 @@ impl Buying {
     /// Quantité à envoyer avec « Pris » : aucune si c'est l'achat par défaut (le serveur le
     /// connaît exactement), sinon la quantité exacte dans l'unité du produit.
     pub fn request(self, current: Qty) -> Option<String> {
-        (current != self.start).then(|| exact_text(current))
-    }
-}
-
-/// Nombre exact dans l'unité de base (« 1500,25 ») : `amount_for` le relit sans arrondi.
-fn exact_text(qty: Qty) -> String {
-    let (units, hundredths) = (qty.hundredths() / 100, qty.hundredths() % 100);
-    match hundredths {
-        0 => units.to_string(),
-        h if h % 10 == 0 => format!("{units},{}", h / 10),
-        h => format!("{units},{h:02}"),
+        (current != self.start).then(|| current.exact_text())
     }
 }
 
