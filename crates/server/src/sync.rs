@@ -46,6 +46,10 @@ const TRUSTED_LIST_RATIO: usize = 2;
 const BODY_MAX: u64 = 4 * 1024 * 1024;
 /// Langue demandée au site.
 const LANG: &str = "fr-FR";
+/// Type d'appareil annoncé pour lire une fiche : sans lui, le site tait le nom des ingrédients.
+/// La liste, elle, se lit sans — avec cet en-tête, sa pagination sert une fiche deux fois et en
+/// saute une autre (voir [`Sync::list`]).
+const DEVICE_WEB: &str = "web";
 /// Nom annoncé au site. Générique : il ne dit rien du foyer.
 const AGENT_NAME: &str = "cuisine-hub (usage personnel)";
 /// Ce que dit une synchro qu'on a arrêtée.
@@ -214,7 +218,10 @@ impl Sync {
 
     fn work(&self, db: &Database, events: &Events) -> Result<(), String> {
         let agent = agent();
-        let listed = self.list(&agent)?;
+        let (listed, doubled) = without_doubles(self.list(&agent)?);
+        if doubled > 0 {
+            self.change(|progress| progress.listed = listed.len());
+        }
         let known = db
             .with_conn(|conn| Ok(recipes::imported_versions(conn)?))
             .map_err(|err| err.to_string())?;
@@ -258,6 +265,15 @@ impl Sync {
                 known.len()
             ));
         }
+        // Une fiche servie deux fois veut dire qu'une autre n'a pas été servie du tout : la liste
+        // est incomplète sans qu'on sache de quoi, donc elle ne peut pas dire ce qui a disparu.
+        if doubled > 0 {
+            return Err(format!(
+                "La liste du site a servi {doubled} fiche{s} deux fois : il en manque autant. Les \
+                 fiches téléchargées sont gardées, mais rien n'a été retiré.",
+                s = if doubled > 1 { "s" } else { "" }
+            ));
+        }
         let live: HashSet<String> = listed.iter().map(|(id, _)| id.to_string()).collect();
         let removed = db
             .with_conn(|conn| {
@@ -278,7 +294,7 @@ impl Sync {
     /// total à une page : la liste tronquée passerait alors pour le catalogue entier, et tout le
     /// reste serait retiré comme disparu du site.
     fn list(&self, agent: &ureq::Agent) -> Result<Vec<(u64, String)>, String> {
-        let first: ListResponse = get(agent, &lidl::list_url(1))?;
+        let first: ListResponse = get(agent, &lidl::list_url(1), None)?;
         let pages = first.pages();
         if pages > PAGES_MAX {
             return Err(format!(
@@ -295,7 +311,7 @@ impl Sync {
                 return Err(STOPPED.to_owned());
             }
             std::thread::sleep(SPACING);
-            let entries = get::<ListResponse>(agent, &lidl::list_url(page))?.entries();
+            let entries = get::<ListResponse>(agent, &lidl::list_url(page), None)?.entries();
             // Une page vide au milieu d'une liste annoncée plus longue : on ne sait pas ce qui
             // manque, donc on s'arrête avant d'avoir touché à quoi que ce soit.
             if entries.is_empty() {
@@ -312,7 +328,7 @@ impl Sync {
 
     /// Une fiche : téléchargée, convertie et enregistrée. Un échec ne fait perdre que la fiche.
     fn fetch(&self, db: &Database, agent: &ureq::Agent, id: u64, updated: &str) {
-        let outcome = get::<RecipeResponse>(agent, &lidl::recipe_url(id))
+        let outcome = get::<RecipeResponse>(agent, &lidl::recipe_url(id), Some(DEVICE_WEB))
             .and_then(|response| Self::store(db, &response, id, updated));
         self.change(|progress| {
             progress.done += 1;
@@ -376,18 +392,38 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
+/// Liste débarrassée de ses doublons, et combien de fiches y étaient en double.
+///
+/// Le site pagine sans ordre stable : la fiche qui change de page entre deux requêtes est servie
+/// deux fois, et sa voisine ne l'est jamais. Un doublon est donc la trace certaine qu'il manque
+/// une fiche à l'appel, et la liste ne vaut plus pour décider d'une suppression.
+fn without_doubles(served: Vec<(u64, String)>) -> (Vec<(u64, String)>, usize) {
+    let total = served.len();
+    let mut seen = HashSet::new();
+    let listed: Vec<(u64, String)> = served
+        .into_iter()
+        .filter(|(id, _)| seen.insert(*id))
+        .collect();
+    let doubled = total - listed.len();
+    (listed, doubled)
+}
+
 /// Une réponse JSON du site, réessayée sur un refus passager (429, 5xx).
-fn get<T: DeserializeOwned>(agent: &ureq::Agent, url: &str) -> Result<T, String> {
+fn get<T: DeserializeOwned>(
+    agent: &ureq::Agent,
+    url: &str,
+    device: Option<&str>,
+) -> Result<T, String> {
     let mut last = String::from("aucun essai");
     for attempt in 1..=ATTEMPTS {
-        match agent
+        let mut request = agent
             .get(url)
             .set("Accept", "application/json")
-            .set("Accept-Language", LANG)
-            // « web » : le site renvoie alors le nom des ingrédients.
-            .set("device-type", "web")
-            .call()
-        {
+            .set("Accept-Language", LANG);
+        if let Some(device) = device {
+            request = request.set("device-type", device);
+        }
+        match request.call() {
             Ok(response) => {
                 return serde_json::from_reader(response.into_reader().take(BODY_MAX))
                     .map_err(|err| format!("réponse illisible : {err}"));
@@ -462,6 +498,26 @@ mod tests {
         sync.change(|progress| progress.running = true);
         assert!(sync.stop(), "l'arrêt est accepté");
         assert!(sync.stopping());
+    }
+
+    #[test]
+    fn a_sheet_served_twice_is_kept_once_and_betrays_a_missing_one() {
+        let served = vec![
+            (1, "a".to_owned()),
+            (2, "b".to_owned()),
+            (1, "a".to_owned()),
+            (3, "c".to_owned()),
+        ];
+        let (listed, doubled) = without_doubles(served);
+        assert_eq!(doubled, 1, "une fiche en double, donc une autre manquante");
+        assert_eq!(
+            listed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "la liste garde son ordre, la fiche n'est comptée qu'une fois"
+        );
+        let (clean, none) = without_doubles(vec![(7, "a".to_owned()), (8, "b".to_owned())]);
+        assert_eq!(none, 0, "une liste saine ne signale rien");
+        assert_eq!(clean.len(), 2);
     }
 
     #[test]
