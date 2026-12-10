@@ -3,8 +3,8 @@ resolver = "3"
 members = ["crates/core", "crates/api", "crates/server", "crates/web"]
 
 [workspace.package]
-# Version de l'application : unique source de vérité, le tag de release doit être « v<version> ».
-version = "0.3.0"
+# Pas de version ici : la version de l'application est le tag git, lu par `git describe` au build de
+# l'image (voir CHANGELOG.md et docs/DEPLOIEMENT.md). Cargo prend donc 0.0.0, que rien ne publie.
 edition = "2024"
 rust-version = "1.100"
 publish = false

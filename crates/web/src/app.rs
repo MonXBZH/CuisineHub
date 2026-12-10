@@ -8,6 +8,7 @@ use leptos::prelude::*;
 use crate::api::{Feedback, UNAVAILABLE};
 use crate::data::Data;
 use crate::events;
+use crate::news::{self, NewsButton, NewsPanel};
 use crate::recipes::{CookToast, RecipesTab};
 use crate::shopping::ShoppingTab;
 use crate::stock::StockTab;
@@ -57,6 +58,7 @@ fn current_tab() -> Tab {
 #[component]
 pub fn App() -> impl IntoView {
     let (tab, set_tab) = signal(current_tab());
+    let news = RwSignal::new(news::unread());
     let feedback = Feedback::default();
     let stock = Data::new(feedback);
     stock.reload(None);
@@ -76,12 +78,14 @@ pub fn App() -> impl IntoView {
     view! {
         <header>
             <h1>"CuisineHub"</h1>
+            <NewsButton open=news />
             <form method="post" action="/logout">
                 <button class="btn" type="submit">"Se déconnecter"</button>
             </form>
         </header>
         <nav aria-label="Onglets">{links.into_iter().collect_view()}</nav>
         <main>
+            <NewsPanel open=news />
             {move || {
                 feedback
                     .banner

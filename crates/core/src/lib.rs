@@ -9,7 +9,8 @@
 //! - [`leclerc`], [`parse_ticket`], [`import_ticket`] : tickets de caisse ;
 //! - [`QuickCards`] : cartes d'ajout rapide ;
 //! - [`check_machine`] : règles de sécurité du robot ;
-//! - [`lidl`] : conversion des recettes officielles Monsieur Cuisine.
+//! - [`lidl`] : conversion des recettes officielles Monsieur Cuisine ;
+//! - [`news`] : le journal des versions, lu dans `CHANGELOG.md`.
 
 mod cards;
 mod catalog;
@@ -18,6 +19,7 @@ mod ids;
 pub mod leclerc;
 pub mod lidl;
 mod machine;
+pub mod news;
 mod planning;
 mod quantity;
 mod receipt;

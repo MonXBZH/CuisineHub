@@ -294,6 +294,17 @@ pub struct IngredientInput {
     pub amount: Option<String>,
 }
 
+/// `GET /api/recipes[?q=…]` : les recettes qui répondent, et combien elles sont. Un catalogue
+/// importé compte des milliers de fiches : seules les premières sont renvoyées, `total` dit s'il
+/// faut affiner la recherche.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipesView {
+    /// Recettes renvoyées, par titre.
+    pub items: Vec<RecipeSummary>,
+    /// Recettes qui répondent à la recherche, `items` comprises.
+    pub total: usize,
+}
+
 /// Ligne de `GET /api/recipes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipeSummary {
@@ -321,9 +332,65 @@ pub struct RecipeView {
     /// Ingrédients, quantités recalculées pour `servings`.
     pub ingredients: Vec<IngredientView>,
     /// Étapes.
-    pub steps: Vec<String>,
+    pub steps: Vec<StepView>,
     /// Disponibilité pour `servings` parts.
     pub availability: Availability,
+    /// Source de la fiche, pour une recette venue d'ailleurs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceView>,
+    /// Vrai si la recette se modifie ici (une recette importée, non : la synchro l'écraserait).
+    pub editable: bool,
+}
+
+/// Étape affichée. La pesée et les programmes que le hub ne sait pas envoyer sont déjà dits
+/// dans `text` par la conversion : rien ne les répète ici.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepView {
+    /// Consigne ; vide pour un second réglage de l'étape précédente.
+    pub text: String,
+    /// Réglage du robot en une ligne (« Manuel — 2 min 30, vitesse 4, 90 °C »).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Réglage importé d'une fiche, à vérifier avant de le lancer sur le robot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
+    /// Ce qui sort des règles connues du robot, en français.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Source d'une recette venue d'ailleurs ; elle s'affiche sur la fiche.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceView {
+    /// Mention à afficher (« Recette officielle Monsieur Cuisine (Lidl) »).
+    pub note: String,
+    /// Adresse de la fiche d'origine, si elle est connue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// `GET /api/lidl/sync` : où en est la synchro des recettes officielles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncView {
+    /// Une synchro tourne.
+    pub running: bool,
+    /// Étape : `never`, `listing`, `fetching` ou `done`.
+    pub stage: String,
+    /// Fiches annoncées par le site.
+    pub listed: usize,
+    /// Fiches à télécharger.
+    pub todo: usize,
+    /// Fiches déjà traitées.
+    pub done: usize,
+    /// Fiches enregistrées.
+    pub imported: usize,
+    /// Fiches abandonnées.
+    pub failed: usize,
+    /// Recettes retirées, disparues du site.
+    pub removed: usize,
+    /// Pourquoi la dernière synchro s'est arrêtée, le cas échéant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Ingrédient affiché. Les quantités ne concernent que les ingrédients suivis.

@@ -119,6 +119,9 @@ async fn recipe_routes_need_a_session() {
         ("DELETE", "/api/recipes/r-00000001"),
         ("POST", "/api/recipes/r-00000001/cook"),
         ("POST", "/api/cook/1/undo"),
+        ("GET", "/api/lidl/sync"),
+        ("POST", "/api/lidl/sync"),
+        ("DELETE", "/api/lidl/sync"),
     ] {
         let request = via_proxy(method, uri, VISITOR)
             .body(Body::empty())
@@ -155,7 +158,10 @@ async fn six_servings_of_600_g_scaled_to_four_shows_400_g() {
             .get("qty_text")
             .is_none_or(Value::is_null)
     );
-    assert_eq!(view["steps"], json!(["Éplucher.", "Cuire 1 h."]));
+    assert_eq!(
+        view["steps"],
+        json!([{ "text": "Éplucher." }, { "text": "Cuire 1 h." }])
+    );
     assert_eq!(view["availability"]["status"], "missing");
 
     // La recette enregistrée garde ses 6 parts.
@@ -164,9 +170,35 @@ async fn six_servings_of_600_g_scaled_to_four_shows_400_g() {
     assert_eq!(base["ingredients"][0]["qty_text"], "600 g");
     set_stock(&hub, &cookie, &potatoes, "1 kg").await;
     let (_, list) = call(&hub, &cookie, "GET", "/api/recipes", None).await;
-    assert_eq!(list[0]["id"], id.as_str());
-    assert_eq!(list[0]["servings"], 6);
-    assert_eq!(list[0]["availability"]["status"], "probable");
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["id"], id.as_str());
+    assert_eq!(list["items"][0]["servings"], 6);
+    assert_eq!(list["items"][0]["availability"]["status"], "probable");
+
+    // La recherche ignore accents et casse, et ne garde que ce qui correspond.
+    let (_, found) = call(&hub, &cookie, "GET", "/api/recipes?q=GRATIN", None).await;
+    assert_eq!(found["total"], 1, "{found}");
+    let (_, none) = call(&hub, &cookie, "GET", "/api/recipes?q=couscous", None).await;
+    assert_eq!(none["total"], 0, "{none}");
+    assert_eq!(none["items"], json!([]));
+}
+
+/// La synchro se commande et se raconte. Rien ici ne la lance : elle sortirait sur le site.
+#[tokio::test]
+async fn the_sync_says_it_never_ran_and_refuses_a_stop_when_nothing_runs() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let (status, view) = call(&hub, &cookie, "GET", "/api/lidl/sync", None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["running"], false);
+    assert_eq!(view["stage"], "never");
+    assert_eq!(view["listed"], 0);
+    assert_eq!(view["imported"], 0);
+    assert!(view.get("error").is_none_or(Value::is_null), "{view}");
+
+    let (status, body) = call(&hub, &cookie, "DELETE", "/api/lidl/sync", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "Aucune synchro en cours.");
 }
 
 #[tokio::test]
@@ -271,7 +303,7 @@ async fn put_replaces_the_recipe() {
     assert_eq!(view["ingredients"].as_array().expect("liste").len(), 1);
     assert_eq!(view["ingredients"][0]["text"], "Pommes");
     assert_eq!(view["ingredients"][0]["qty_text"], "1 kg");
-    assert_eq!(view["steps"], json!(["Cuire."]));
+    assert_eq!(view["steps"], json!([{ "text": "Cuire." }]));
     let (status, _) = call(
         &hub,
         &cookie,
@@ -597,6 +629,6 @@ async fn recipes_are_capped_at_500() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["error"], "Trop de recettes (500 au plus).");
+    assert_eq!(body["error"], "Trop de recettes à la main (500 au plus).");
     assert_eq!(count(&hub, "SELECT COUNT(*) FROM recipes"), 500);
 }

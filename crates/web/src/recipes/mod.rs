@@ -4,14 +4,16 @@
 mod form;
 mod input;
 mod sheet;
+mod sync;
 mod toast;
 
-use cuisine_api::{RecipeId, RecipeInput, RecipeSummary};
+use cuisine_api::{RecipeId, RecipeInput, RecipeSummary, Topic};
 use leptos::prelude::*;
 
 use crate::data::{Data, Status};
 use form::RecipeForm;
 use sheet::{RecipeSheet, badge, parts_label};
+use sync::SyncBar;
 pub(crate) use toast::{CookToast, Countdown};
 
 /// Écran de l'onglet.
@@ -81,23 +83,54 @@ pub fn RecipesTab(data: Data) -> impl IntoView {
 /// Liste des recettes, par titre, avec leur faisabilité.
 #[component]
 fn RecipeList(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoView {
+    // La recherche part à chaque frappe, comme celle du Stock : c'est le serveur qui refiltre,
+    // parce qu'un catalogue importé compte des milliers de fiches et que l'écran n'en reçoit que
+    // les cent premières. Une réponse arrivée dans le désordre serait corrigée à la frappe
+    // suivante.
+    let search = move |event| {
+        data.search.set(event_target_value(&event));
+        data.reload(Some(Topic::Recipes));
+    };
     let list = move || {
         let unread = data.recipes.status() == Status::Unread;
-        data.recipes.value.with(|list| match list.as_deref() {
+        let searching = !data.search.with(String::is_empty);
+        data.recipes.value.with(|found| match found {
             None if unread => {
                 view! { <p class="empty">"Recettes pas encore lues."</p> }.into_any()
             }
             None => view! { <p class="empty">"Chargement…"</p> }.into_any(),
-            Some([]) => view! {
-                <p class="empty">"Aucune recette : ajoute la première avec « + Nouvelle recette »."</p>
+            Some(found) if found.items.is_empty() && searching => {
+                view! { <p class="empty">"Aucune recette ne porte ce nom."</p> }.into_any()
+            }
+            Some(found) if found.items.is_empty() => view! {
+                <p class="empty">
+                    "Aucune recette : ajoute la première avec « + Nouvelle recette », ou importe celles du site."
+                </p>
             }
             .into_any(),
-            Some(list) => list
+            Some(found) => found
+                .items
                 .iter()
                 .cloned()
                 .map(|summary| view! { <RecipeRow data summary /> })
                 .collect_view()
                 .into_any(),
+        })
+    };
+    // Catalogue plus long que ce que le serveur renvoie : le dire, sinon la liste mentirait par
+    // omission.
+    let count = move || {
+        data.recipes.value.with(|found| {
+            found
+                .as_ref()
+                .filter(|found| found.total > found.items.len())
+                .map(|found| {
+                    format!(
+                        "Les {} premières sur {} : précise ta recherche.",
+                        found.items.len(),
+                        found.total
+                    )
+                })
         })
     };
     view! {
@@ -114,6 +147,16 @@ fn RecipeList(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoView {
                 "+ Nouvelle recette"
             </button>
         </div>
+        <SyncBar data />
+        <input
+            type="search"
+            class="search"
+            placeholder="Chercher une recette"
+            aria-label="Chercher une recette"
+            prop:value=data.search
+            on:input=search
+        />
+        <p class="dim">{count}</p>
         <div class="recipes">{list}</div>
     }
 }

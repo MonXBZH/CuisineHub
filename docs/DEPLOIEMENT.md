@@ -32,7 +32,7 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 | `CUISINEHUB_WEB_DIR` | dossier des fichiers de l'écran construits par `trunk` ; l'image les contient déjà, à ne poser que pour un écran construit à part ; sans `index.html`, avertissement et page « Connecté » minimale ; refusé s'il contient la base | `/app/web` s'il existe |
 | `TZ` | fuseau du conteneur | `Europe/Paris` |
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) ; même à `error` ou `off`, le mot de passe généré au premier lancement est écrit sur la sortie d'erreur | `info` |
-| `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `<version>-dev` |
+| `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `dev` |
 
 Une variable vide compte comme absente. Sans mot de passe fourni, le serveur en génère un au premier lancement (§3).
 
@@ -137,10 +137,37 @@ redéployer. Toutes les sessions sont effacées au démarrage : l'appareil perdu
 L'écran compte trois onglets (navigation latérale sur l'écran du Pi, barre du bas sur téléphone) :
 
 - **Stock** : les produits par rayon, avec recherche, ajout, boutons − / +, correction directe, minimum et péremption facultatifs.
-- **Recettes** : saisie à la main, nombre de parts réglable, faisabilité avec le stock actuel, « Ajouter aux courses » et « J'ai cuisiné » (annulable un court instant).
+- **Recettes** : saisie à la main, nombre de parts réglable, faisabilité avec le stock actuel, « Ajouter aux courses » et « J'ai cuisiné » (annulable un court instant). Recherche par titre, et import des recettes officielles Monsieur Cuisine (ci-dessous).
 - **Courses** : « À acheter » et « Acheté » ; cocher un article lié à un produit l'ajoute au stock. Les ajouts libres sont possibles.
 
 Les modifications apparaissent sans recharger sur les autres écrans connectés. La sauvegarde reste celle du volume `/data` (§2).
+
+### Importer les recettes officielles Monsieur Cuisine
+
+Rien n'est livré avec l'application : **le dépôt et l'image ne contiennent aucune recette du site**. Ce sont
+des recettes de tiers, et les republier n'est pas à nous. Elles arrivent sur l'instance du foyer quand on
+clique sur « Importer les recettes Monsieur Cuisine » dans l'onglet Recettes, et n'en sortent pas : elles
+sont enregistrées privées, avec la mention de leur source.
+
+Ce qu'il faut savoir avant de cliquer :
+
+- Le serveur sort alors sur `https://mc-api.tecpal.com`, l'API publique de l'application du robot, et
+  espace ses requêtes d'une seconde pour rester correct avec le site. **Le premier import dure près d'une
+  heure** pour quelques milliers de fiches ; l'écran affiche l'avancement et une durée restante.
+- Il tourne en tâche de fond : on peut fermer l'onglet, utiliser le reste de l'application, ou l'arrêter
+  avec « Arrêter ». Chaque fiche est enregistrée au fur et à mesure, donc un import interrompu (arrêt
+  demandé, redémarrage du conteneur) reprend où il s'était arrêté au lancement suivant.
+- Les **resynchros** sont rapides : la liste du site annonce la date de mise à jour de chaque fiche, seules
+  les nouvelles et les modifiées sont retéléchargées, et celles qui ont disparu du site sont retirées.
+  Compter une minute. Il n'y a pas de synchro automatique : c'est toujours un clic.
+- Les **ingrédients** sont rattachés aux produits du stock quand le nom correspond ; sinon ils restent non
+  suivis, et la pastille dit « Probablement faisable (N à vérifier) » au lieu de promettre. Plus le
+  catalogue de produits est fourni, plus l'import rattache.
+- Les **réglages du robot** des fiches s'affichent sur chaque étape, marqués « à vérifier » : ils viennent
+  du site, personne ne les a contrôlés, et les règles de sécurité connues sont celles du Connect (voir
+  `crates/core/src/machine.rs`). Ce qui sort de ces règles est dit sous l'étape.
+- Une recette importée **ne se modifie pas** dans le formulaire : la saisie ne sait pas dire un réglage du
+  robot, et la resynchro écraserait la modification. Elle se supprime, par contre.
 
 ## 4. NPM Plus (reverse proxy HTTPS)
 
@@ -191,20 +218,22 @@ On ne pousse jamais directement sur `main` : tout passe par `dev`, et `main` ne 
 2. **Mise en production** : pull request `dev` → `main`, fusionnée quand le statut `tests` est vert, en
    « Create a merge commit » (pas de squash ni de rebase, sinon les historiques de `dev` et `main` divergent).
    La fusion sur `main` relance les tests, puis publie les images `latest` et `sha-xxxxxxx`.
-3. **Version** : d'abord, sur `dev`, mettre le nouveau numéro dans `Cargo.toml` (`[workspace.package] version`, sans
-   le « v ») puis `cargo check` pour mettre `Cargo.lock` à jour. Après la fusion, sur `main` à jour :
+3. **Version** : le numéro est libre, et le tag git en est la seule trace — il n'y en a aucun dans `Cargo.toml`,
+   et rien dans la CI ne vérifie de correspondance. Avant de fusionner, ajouter sur `dev` l'entrée du
+   [CHANGELOG.md](../CHANGELOG.md) : son numéro sera le tag sans son « v », et c'est lui que l'écran affiche dans
+   « Quoi de neuf ». Après la fusion, sur `main` à jour :
    ```sh
    git switch main && git pull
    git tag -a v1.3.0 -m "v1.3.0 : <titre>" && git push origin v1.3.0
    ```
-   → images `1.3.0`. La CI refuse un tag qui n'est pas sur `main` ou qui ne correspond pas à la version de
-   `Cargo.toml`. Puis la release GitHub, avec les nouveautés en français :
+   → images `1.3.0`. La CI refuse un tag qui n'est pas sur `main`. Puis la release GitHub, dont les notes sont
+   l'entrée du `CHANGELOG.md` recopiée :
    ```sh
    gh release create v1.3.0 --verify-tag --title "v1.3.0 : <titre>" --notes "## Ajouté
    - …"
    ```
    La version est lue par `git describe` au build et inscrite dans le journal de démarrage (plus dans `/health`, public) : « 1.3.0 », ou « 1.3.0-3-gabc1234 »
-   pour un commit de `main` postérieur au tag. Un build local renvoie « 1.3.0-dev ».
+   pour un commit de `main` postérieur au tag. Un build local renvoie « dev », faute de tag.
 4. **Portainer** lit le compose sur `main` : un changement du compose n'arrive en production qu'après la fusion.
    Mettre `CUISINEHUB_TAG` sur la nouvelle version, puis « Update the stack » en re-téléchargeant l'image.
 5. **Après une fusion**, remettre `dev` à niveau : `git switch dev && git merge main && git push`.

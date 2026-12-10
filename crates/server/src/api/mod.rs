@@ -1,5 +1,5 @@
-//! API JSON `/api/…` de l'écran : produits, stock, cartes rapides, recettes, courses et temps
-//! réel.
+//! API JSON `/api/…` de l'écran : produits, stock, cartes rapides, recettes, courses, import des
+//! recettes officielles Monsieur Cuisine et temps réel.
 //!
 //! Montée derrière `require_session` (401 sans session, contrôle `Origin` des méthodes non
 //! sûres). Les types échangés sont ceux de `cuisine-api`. Journaux : identifiants seulement,
@@ -8,6 +8,7 @@
 mod cards;
 mod error;
 mod events;
+mod lidl;
 mod products;
 mod recipes;
 mod shopping;
@@ -64,6 +65,10 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/shopping/purchases/{id}/uncheck", post(shopping::uncheck))
         .route("/shopping/bought", delete(shopping::clear_bought))
+        .route(
+            "/lidl/sync",
+            get(lidl::progress).post(lidl::start).delete(lidl::stop),
+        )
         .route("/events", get(events::stream))
         // Sans repli propre, une adresse inconnue tomberait sur les fichiers de l'écran.
         .fallback(|| async { ApiError::NotFound })

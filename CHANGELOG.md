@@ -1,0 +1,61 @@
+# Journal des versions
+
+Ce qui a changé dans CuisineHub, écrit pour le foyer et non pour les développeurs. L'écran le montre une
+fois après une mise à jour, et le bouton de l'en-tête le rouvre à la demande.
+
+Une entrée par version, la plus récente en premier. Elle s'écrit sur `dev` **avant** de poser le tag : le
+numéro est libre, il doit seulement correspondre au tag sans son « v ». Rien dans la CI ne le vérifie, mais
+un test refuse deux fois la même version ou un ordre cassé. Les titres reconnus sont `### Ajouté`,
+`### Modifié` et `### Corrigé`, et chaque ligne est une puce `- ` tenant sur UNE ligne, sans indentation ni
+mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
+
+## 0.4.0 — 2026-12-10
+
+### Ajouté
+- Les recettes officielles du Monsieur Cuisine s'importent depuis l'onglet Recettes : un bouton va les chercher sur le site et les enregistre sur le hub, où elles restent, privées.
+- La resynchro ne retélécharge que les fiches nouvelles ou modifiées, et retire celles qui ont disparu du site : elle prend une minute là où le premier import prend près d'une heure.
+- Une recherche dans les recettes, accents et casse ignorés, parce que le catalogue en compte des milliers.
+- Les réglages du robot des recettes importées s'affichent sur chaque étape : programme, durée, vitesse, température et sens.
+- Un réglage venu d'une fiche est marqué « à vérifier », et ce qui sort des règles connues du robot est dit en clair sous l'étape.
+- Chaque recette importée affiche la source de sa fiche.
+
+### Modifié
+- La liste des recettes ne renvoie plus que les cent premières et dit combien répondent en tout : au-delà, la recherche prend le relais.
+- Une recette importée ne se modifie pas dans le formulaire : la saisie ne sait pas dire un réglage du robot, et la resynchro écraserait la modification.
+- Le plafond de cinq cents recettes ne compte plus que celles saisies à la main : un catalogue importé ne prend pas la place.
+- La durée d'une recette s'écrit en heures quand elle en fait plus d'une : « 3 h 45 » au lieu de « 225 min ».
+- Une recette importée qui annonce plus de vingt-quatre heures est gardée, sa durée ramenée à vingt-quatre heures : ses étapes disent le vrai temps de repos. Les pains au levain, confits et cannelés entraient sinon dans aucun import.
+
+## 0.3.0 — 2026-12-09
+
+### Ajouté
+- L'écran de la cuisine, avec trois onglets derrière la connexion du foyer : Stock, Recettes et Courses.
+- Stock : les produits, leurs quantités et leurs rayons, plus des cartes rapides pour les gestes de tous les jours.
+- Recettes saisies à la main, avec le nombre de parts réglable : les quantités suivent. « J'ai cuisiné » retire les ingrédients du stock, et laisse quelques secondes pour annuler.
+- Liste de courses : les lignes se proposent d'après les minimums du stock, se cochent au magasin, et un achat se défait.
+- Un éditeur de produit : minimum, format du paquet, rayon.
+- Ce qu'un appareil change apparaît sur les autres sans recharger la page.
+
+### Corrigé
+- Le « + » du sélecteur de parts d'une recette ne répondait pas, et laissait du texte parasite à l'écran.
+- « 1 parts » s'écrit maintenant « 1 part ».
+- Les quantités suivent exactement le format du paquet au lieu d'être arrondies.
+
+## 0.2.0 — 2026-12-08
+
+### Ajouté
+- Connexion du foyer : un identifiant, un mot de passe, et une session qui dure trois mois sur un appareil déjà reconnu.
+- Le mot de passe est tiré au sort au premier démarrage et affiché dans le journal ; une commande le remet à zéro.
+
+### Modifié
+- Les tickets Leclerc imprimés sont lus comme ceux de Lidl.
+- Connexion et serveur durcis : tentatives limitées par appareil, en-têtes de sécurité, secrets effacés de la mémoire après usage.
+
+### Corrigé
+- « pommes » ne tombait plus sur « pommes de terre ».
+
+## 0.1.0 — 2026-11-28
+
+### Ajouté
+- Première version : la logique du hub en Rust, le serveur, et le déploiement en conteneur.
+- Reprise de la maquette et de la synchronisation des recettes Lidl.

@@ -53,7 +53,7 @@ RUN xx-apt-get update \
 
 WORKDIR /src
 COPY . .
-# Version affichée par l'appli (git describe, fournie par la CI) ; vide = build local « -dev ».
+# Version affichée par l'appli (git describe, fournie par la CI) ; vide = build local, l'appli dit « dev ».
 ARG VERSION=
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,id=cuisinehub-target-${TARGETPLATFORM} \

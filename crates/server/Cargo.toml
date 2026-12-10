@@ -1,6 +1,5 @@
 [package]
 name = "cuisinehub-server"
-version.workspace = true
 description = "Serveur du hub CuisineHub : API HTTP et base SQLite."
 edition.workspace = true
 rust-version.workspace = true
@@ -33,6 +32,9 @@ tower = { version = "0.5.3", features = ["limit", "util"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# Client HTTP de la synchro Monsieur Cuisine. Sans ses défauts : seul rustls (fournisseur
+# `ring`, compilé en croisé comme SQLite) est pris, pas aws-lc-rs qui demanderait cmake.
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 zeroize = "1"
 
 [dev-dependencies]
