@@ -1,7 +1,8 @@
 //! Serveur du hub `CuisineHub` : API HTTP (axum) et base SQLite.
 //!
-//! Configuration, base, santé, connexion par compte unique (`auth`) et API JSON de l'écran
-//! (`/api/…` : produits, stock, cartes rapides, temps réel), sur la logique de `cuisine-core`.
+//! Configuration, base, santé, connexion par compte unique (`auth`), API JSON de l'écran
+//! (`/api/…` : produits, stock, cartes rapides, temps réel) et import des recettes officielles
+//! Monsieur Cuisine (`sync`), sur la logique de `cuisine-core`.
 
 mod api;
 pub mod auth;
@@ -12,6 +13,7 @@ mod household;
 mod listen;
 mod schema;
 pub mod store;
+mod sync;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -62,6 +64,8 @@ pub struct AppState {
     pub(crate) household: Household,
     /// Diffusion des changements aux écrans (SSE).
     pub(crate) events: api::Events,
+    /// Synchro des recettes officielles Monsieur Cuisine : une à la fois, son avancement.
+    pub(crate) sync: sync::Sync,
 }
 
 impl FromRef<AppState> for Database {
@@ -118,6 +122,7 @@ pub(crate) fn state(db: Database, config: &Config, stop: watch::Receiver<bool>) 
         auth: Arc::new(AuthState::new(config, known)),
         web_dir: config.web_dir.as_deref().map(Arc::from),
         household: config.household.clone(),
+        sync: sync::Sync::new(stop.clone()),
         events: api::Events::new(stop),
     }
 }

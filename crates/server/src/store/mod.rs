@@ -73,8 +73,9 @@ fn is_invisible(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
-/// Refuse une ligne de plus dans `table` (nom fixe, jamais saisi) si elle en a déjà `max` ;
-/// `refusal` est le message français montré tel quel.
+/// Refuse une ligne de plus dans `table` si elle en a déjà `max` ; `refusal` est le message
+/// français montré tel quel. `table` est toujours une constante du code (un nom de table, suivi
+/// au besoin d'un `WHERE` pour ne compter qu'une partie des lignes), jamais une saisie.
 fn check_cap(
     conn: &rusqlite::Connection,
     table: &str,

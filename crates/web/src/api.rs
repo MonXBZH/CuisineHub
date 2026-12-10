@@ -48,6 +48,23 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
     send(Method::GET, path, None::<()>).await
 }
 
+/// Valeur mise dans une adresse : tout ce qui n'est pas une lettre ou un chiffre ASCII part en
+/// `%XX`, octet par octet (le serveur relit de l'UTF-8).
+pub fn in_url(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    out
+}
+
 /// `POST /api{path}` avec un corps JSON.
 pub async fn post<T: DeserializeOwned>(path: String, body: impl Serialize) -> Result<T, Failure> {
     send(Method::POST, &path, Some(body)).await
@@ -166,6 +183,15 @@ impl Feedback {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_search_survives_spaces_accents_and_separators() {
+        assert_eq!(super::in_url("tarte"), "tarte");
+        assert_eq!(super::in_url("tarte aux pommes"), "tarte%20aux%20pommes");
+        assert_eq!(super::in_url("crème"), "cr%C3%A8me");
+        assert_eq!(super::in_url("sel & poivre"), "sel%20%26%20poivre");
+        assert_eq!(super::in_url("a=b?c#d"), "a%3Db%3Fc%23d");
+    }
+
     use super::*;
 
     #[test]

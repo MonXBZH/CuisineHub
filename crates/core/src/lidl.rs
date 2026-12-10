@@ -22,6 +22,12 @@ use crate::text::{normalize, prefix_match, significant_words};
 
 /// Mention de source des recettes importées.
 const SOURCE_NOTE: &str = "Recette officielle Monsieur Cuisine (Lidl)";
+/// Adresse de l'API publique des recettes officielles (celle de l'application du robot).
+pub const API: &str = "https://mc-api.tecpal.com";
+/// Type d'appareil du Monsieur Cuisine Smart (le Connect : « MC2.0 »).
+pub const DEVICE: &str = "MC3.0";
+/// Fiches par page de liste.
+pub const PAGE_SIZE: u32 = 100;
 /// Parts retenues quand la fiche n'en indique pas.
 const DEFAULT_SERVINGS: u32 = 4;
 /// Vitesse maximale du robot.
@@ -33,7 +39,71 @@ const STEAM_TEMP: u16 = 120;
 /// Vitesse du programme pétrir.
 const KNEAD_SPEED: u8 = 4;
 
+/// Adresse d'une page de la liste des recettes officielles du Smart.
+#[must_use]
+pub fn list_url(page: u32) -> String {
+    format!(
+        "{API}/api/v2/recipes/page/{page}/size/{PAGE_SIZE}\
+         ?filters%5BdeviceTypes%5D%5B%5D={DEVICE}&filters%5Bsource%5D%5B%5D=official"
+    )
+}
+
+/// Adresse d'une fiche.
+#[must_use]
+pub fn recipe_url(id: u64) -> String {
+    format!("{API}/api/v2/recipes/{id}")
+}
+
 // ---------- Format de l'API (lecture tolérante) ----------
+
+/// Réponse d'une page de liste : de quoi savoir quoi télécharger sans lire les fiches.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ListResponse {
+    #[serde(default)]
+    data: Option<ListData>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ListData {
+    total_page: Option<u32>,
+    recipes: Option<Vec<ListEntry>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ListEntry {
+    id: Option<u64>,
+    last_updated: Option<String>,
+}
+
+impl ListResponse {
+    /// Nombre de pages annoncé, au moins une.
+    #[must_use]
+    pub fn pages(&self) -> u32 {
+        self.data
+            .as_ref()
+            .and_then(|d| d.total_page)
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    /// Fiches de la page : identifiant et date de mise à jour annoncée. Une fiche sans
+    /// identifiant est ignorée.
+    #[must_use]
+    pub fn entries(&self) -> Vec<(u64, String)> {
+        self.data
+            .as_ref()
+            .and_then(|d| d.recipes.as_deref())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|e| {
+                let id = e.id.filter(|&id| id > 0)?;
+                Some((id, e.last_updated.clone().unwrap_or_default()))
+            })
+            .collect()
+    }
+}
 
 /// Réponse de `/api/v2/recipes/{id}`.
 #[derive(Debug, Clone, Default, Deserialize)]

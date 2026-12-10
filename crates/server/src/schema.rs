@@ -131,6 +131,30 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX cook_events_recipe ON cook_events (recipe_id);
     CREATE INDEX cook_events_created_at ON cook_events (created_at);
 ",
+    // v4 : recettes importées d'une source tierce (Monsieur Cuisine) et réglages du robot.
+    // `source_note` non nul = recette de tiers, dont la mention s'affiche sur la fiche ;
+    // `source_api_id` est la clé de la resynchro (une fiche du site = une recette ici) et
+    // `source_updated` sa date de mise à jour chez la source, qui dit quoi retélécharger.
+    // Les colonnes d'étape décrivent un réglage du robot ; `review` = réglage importé, à
+    // vérifier avant de l'envoyer à la machine. Les valeurs sont écrites par le seul code du
+    // store : un `program` inconnu relu devient une étape à faire à la main.
+    "
+    ALTER TABLE recipes ADD COLUMN source_note TEXT;
+    ALTER TABLE recipes ADD COLUMN source_url TEXT;
+    ALTER TABLE recipes ADD COLUMN source_api_id TEXT;
+    ALTER TABLE recipes ADD COLUMN source_updated TEXT;
+    CREATE UNIQUE INDEX recipes_source_api_id ON recipes (source_api_id)
+        WHERE source_api_id IS NOT NULL;
+    ALTER TABLE recipe_steps ADD COLUMN program TEXT;
+    ALTER TABLE recipe_steps ADD COLUMN seconds INTEGER;
+    ALTER TABLE recipe_steps ADD COLUMN speed INTEGER;
+    ALTER TABLE recipe_steps ADD COLUMN temperature INTEGER;
+    ALTER TABLE recipe_steps ADD COLUMN reverse INTEGER;
+    ALTER TABLE recipe_steps ADD COLUMN weigh_grams INTEGER;
+    ALTER TABLE recipe_steps ADD COLUMN manual TEXT;
+    ALTER TABLE recipe_steps ADD COLUMN review INTEGER NOT NULL DEFAULT 0
+        CHECK (review IN (0, 1));
+",
 ];
 
 /// Amène la base à la dernière version du schéma, en une seule transaction.
@@ -183,7 +207,7 @@ mod tests {
     fn fresh_database_gets_the_latest_version() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 3);
+        assert_eq!(version(&conn), 4);
         assert!(has_table(&conn, "sessions"));
         assert!(has_table(&conn, "auth_meta"));
         assert!(has_table(&conn, "known_clients"));
@@ -217,7 +241,7 @@ mod tests {
         )
         .unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 3);
+        assert_eq!(version(&conn), 4);
         for table in V3_TABLES {
             assert!(has_table(&conn, table), "{table}");
         }
@@ -354,7 +378,7 @@ mod tests {
         conn.execute("INSERT INTO auth_meta (key, value) VALUES ('k', x'01')", [])
             .unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 3);
+        assert_eq!(version(&conn), 4);
         assert!(has_table(&conn, "known_clients"));
         let kept: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth_meta", [], |r| r.get(0))
@@ -363,11 +387,63 @@ mod tests {
     }
 
     #[test]
+    fn version_3_database_keeps_its_recipes_and_gains_the_import_columns() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for step in &MIGRATIONS[..3] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute_batch(
+            "INSERT INTO recipes (id, title, servings, minutes, created_at, updated_at)
+                 VALUES ('r-1', 'Gratin', 6, 60, 0, 0);
+             INSERT INTO recipe_steps (recipe_id, position, text) VALUES ('r-1', 0, 'Cuire.');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        assert_eq!(version(&conn), 4);
+        let (title, note, review): (String, Option<String>, i64) = conn
+            .query_row(
+                "SELECT r.title, r.source_note, s.review FROM recipes r
+                 JOIN recipe_steps s ON s.recipe_id = r.id WHERE r.id = 'r-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Gratin", "la recette existante est gardée");
+        assert_eq!(note, None, "une recette d'avant la v4 n'a pas de source");
+        assert_eq!(review, 0, "ses étapes ne sont pas à vérifier");
+    }
+
+    #[test]
+    fn two_recipes_cannot_share_a_source_identifier() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        let insert = |id: &str, api: &str| {
+            conn.execute(
+                "INSERT INTO recipes
+                     (id, title, servings, minutes, created_at, updated_at, source_api_id)
+                 VALUES (?1, 'Soupe', 4, 10, 0, 0, ?2)",
+                rusqlite::params![id, api],
+            )
+        };
+        insert("r-1", "42").expect("première fiche importée");
+        assert!(insert("r-2", "42").is_err(), "deux fois la même fiche");
+        insert("r-3", "43").expect("une autre fiche");
+        // Plusieurs recettes à la main (sans source) restent possibles.
+        conn.execute(
+            "INSERT INTO recipes (id, title, servings, minutes, created_at, updated_at)
+                 VALUES ('r-4', 'À moi', 4, 10, 0, 0), ('r-5', 'À moi aussi', 4, 10, 0, 0)",
+            [],
+        )
+        .expect("recettes sans source");
+    }
+
+    #[test]
     fn migrate_is_idempotent() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 3);
+        assert_eq!(version(&conn), 4);
     }
 
     #[test]
@@ -376,7 +452,7 @@ mod tests {
         let path = dir.path().join("neuve.db");
         let db = crate::Database::open(&path).unwrap();
         db.with_conn(|c| {
-            assert_eq!(version(c), 3);
+            assert_eq!(version(c), 4);
             assert!(has_table(c, "sessions"));
             c.execute("INSERT INTO auth_meta (key, value) VALUES ('k', x'01')", [])?;
             Ok(())
@@ -386,7 +462,7 @@ mod tests {
         let again = crate::Database::open(&path).unwrap();
         again
             .with_conn(|c| {
-                assert_eq!(version(c), 3);
+                assert_eq!(version(c), 4);
                 let kept: i64 = c.query_row("SELECT COUNT(*) FROM auth_meta", [], |r| r.get(0))?;
                 assert_eq!(kept, 1, "la réouverture ne refait aucune migration");
                 Ok(())

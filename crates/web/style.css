@@ -87,6 +87,15 @@ h3 { font-size: 17px; margin: 18px 0 8px; color: var(--dim); font-weight: 600; t
 .ing .st { font-weight: 600; white-space: nowrap; }
 .steps { margin: 0; padding-left: 1.6em; }
 .steps li { padding: 8px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Réglage du robot d'une étape importée, et ce qui sort de ses règles connues. */
+.steps .machine { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0 0; }
+.steps .machine .prog { font-weight: 650; font-variant-numeric: tabular-nums; }
+.steps .caution { margin: 4px 0 0; color: var(--warn); font-size: 15px; }
+.source { margin: -4px 0 10px; color: var(--dim); font-size: 16px; }
+.source a { color: var(--accent); }
+/* Import des recettes du site : ce qu'en dit la dernière synchro, et le bouton. */
+.sync { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 16px; margin: 0 0 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
+.sync .said { flex: 1 1 16em; margin: 0; color: var(--dim); font-size: 16px; }
 .actions { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 18px; }
 .recipe-form h2 { margin-top: 0; }
 .fields input.short { flex: 0 1 9em; }

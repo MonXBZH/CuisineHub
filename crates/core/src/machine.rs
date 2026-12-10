@@ -56,6 +56,20 @@ impl Program {
     }
 }
 
+impl Program {
+    /// Nom du programme tel qu'il s'affiche sur une fiche.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Manuel => "Manuel",
+            Self::Petrir => "Pétrir",
+            Self::Vapeur => "Vapeur",
+            Self::Rissoler => "Rissoler",
+            Self::Turbo => "Turbo",
+        }
+    }
+}
+
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -95,6 +109,42 @@ pub struct MachineSetting {
     pub temperature: u16,
     /// Rotation en sens inverse.
     pub reverse: bool,
+}
+
+impl MachineSetting {
+    /// Réglage en une ligne, tel qu'il s'affiche sur une fiche (« Manuel — 2 min 30,
+    /// vitesse 4, 90 °C, sens inverse »). Les parties qui ne disent rien sont omises.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let mut parts = vec![self.program.label().to_owned()];
+        if self.seconds > 0 {
+            parts.push(duration(self.seconds));
+        }
+        if self.speed > 0 {
+            parts.push(format!("vitesse {}", self.speed));
+        }
+        if self.temperature > 0 {
+            parts.push(format!("{} °C", self.temperature));
+        }
+        if self.reverse {
+            parts.push("sens inverse".to_owned());
+        }
+        match parts.split_first() {
+            Some((program, [])) => program.clone(),
+            Some((program, rest)) => format!("{program} — {}", rest.join(", ")),
+            None => String::new(),
+        }
+    }
+}
+
+/// Durée en français : « 45 s », « 2 min », « 2 min 30 ».
+fn duration(seconds: u32) -> String {
+    let (minutes, rest) = (seconds / 60, seconds % 60);
+    match (minutes, rest) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s}"),
+    }
 }
 
 /// Réglage hors des règles de sécurité connues.
@@ -242,6 +292,28 @@ mod tests {
             check_machine(&setting(Program::Vapeur, 0, 0, 120)),
             [MachineIssue::ZeroDuration]
         );
+    }
+
+    #[test]
+    fn a_setting_reads_as_one_line() {
+        assert_eq!(
+            MachineSetting {
+                reverse: true,
+                ..setting(Program::Manuel, 150, 4, 90)
+            }
+            .label(),
+            "Manuel — 2 min 30, vitesse 4, 90 °C, sens inverse"
+        );
+        assert_eq!(
+            setting(Program::Petrir, 120, 4, 0).label(),
+            "Pétrir — 2 min, vitesse 4"
+        );
+        assert_eq!(
+            setting(Program::Vapeur, 45, 0, 120).label(),
+            "Vapeur — 45 s, 120 °C"
+        );
+        // Turbo : une impulsion, rien à dire de plus que son nom.
+        assert_eq!(setting(Program::Turbo, 0, 0, 0).label(), "Turbo");
     }
 
     #[test]

@@ -9,6 +9,21 @@ un test refuse deux fois la même version ou un ordre cassé. Les titres reconnu
 `### Modifié` et `### Corrigé`, et chaque ligne est une puce `- ` tenant sur UNE ligne, sans indentation ni
 mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 
+## 0.4.0 — 2026-12-10
+
+### Ajouté
+- Les recettes officielles du Monsieur Cuisine s'importent depuis l'onglet Recettes : un bouton va les chercher sur le site et les enregistre sur le hub, où elles restent, privées.
+- La resynchro ne retélécharge que les fiches nouvelles ou modifiées, et retire celles qui ont disparu du site : elle prend une minute là où le premier import prend près d'une heure.
+- Une recherche dans les recettes, accents et casse ignorés, parce que le catalogue en compte des milliers.
+- Les réglages du robot des recettes importées s'affichent sur chaque étape : programme, durée, vitesse, température et sens.
+- Un réglage venu d'une fiche est marqué « à vérifier », et ce qui sort des règles connues du robot est dit en clair sous l'étape.
+- Chaque recette importée affiche la source de sa fiche.
+
+### Modifié
+- La liste des recettes ne renvoie plus que les cent premières et dit combien répondent en tout : au-delà, la recherche prend le relais.
+- Une recette importée ne se modifie pas dans le formulaire : la saisie ne sait pas dire un réglage du robot, et la resynchro écraserait la modification.
+- Le plafond de cinq cents recettes ne compte plus que celles saisies à la main : un catalogue importé ne prend pas la place.
+
 ## 0.3.0 — 2026-12-09
 
 ### Ajouté

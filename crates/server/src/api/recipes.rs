@@ -7,15 +7,16 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use cuisine_api::{
     Availability, CookRequest, Cooked, IngredientInput, IngredientView, RecipeId, RecipeInput,
-    RecipeSummary, RecipeView, Topic,
+    RecipeSummary, RecipeView, RecipesView, SourceView, StepView, Topic,
 };
 use cuisine_core::{
-    Catalog, Ingredient, Qty, Recipe, Stock, TrackedAmount, Unit, amount_for, normalize,
+    Catalog, Ingredient, MachineSetting, Qty, Recipe, Step, Stock, TrackedAmount, Unit, amount_for,
+    check_machine, normalize,
 };
 use rusqlite::Connection;
 use serde::Deserialize;
 
-use super::error::{ApiError, ApiJson, ApiPath, ApiQuery};
+use super::error::{ApiError, ApiJson, ApiPath, ApiQuery, body};
 use super::{read, today, write};
 use crate::AppState;
 use crate::auth::unix_now;
@@ -26,6 +27,11 @@ use crate::store::{products, stock};
 const COOK_TOPICS: [Topic; 2] = [Topic::Stock, Topic::Shopping];
 /// Modifier ou supprimer une recette change aussi ses lignes de courses (titre, lot retiré).
 const RECIPE_TOPICS: [Topic; 2] = [Topic::Recipes, Topic::Shopping];
+/// Recettes renvoyées par la liste, au plus : un catalogue importé en compte des milliers et
+/// l'écran relit la liste à chaque changement de stock. `total` dit combien répondent vraiment.
+const SHOWN_MAX: usize = 100;
+/// Refus de modifier une recette qui vient d'ailleurs.
+const NOT_OURS: &str = "Cette recette vient d'une source extérieure : elle ne se modifie pas ici.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,26 +40,49 @@ pub(super) struct ServingsQuery {
     servings: Option<u32>,
 }
 
-/// `GET /api/recipes`, par titre, disponibilité pour les parts de chaque recette.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SearchQuery {
+    /// Recherche sur le titre, accents et casse ignorés ; absente : tout le catalogue.
+    q: Option<String>,
+}
+
+/// `GET /api/recipes[?q=…]`, par titre, disponibilité pour les parts de chaque recette.
 pub(super) async fn list(
     State(state): State<AppState>,
-) -> Result<Json<Vec<RecipeSummary>>, ApiError> {
-    read(&state, |conn| {
+    ApiQuery(query): ApiQuery<SearchQuery>,
+) -> Result<Json<RecipesView>, ApiError> {
+    let needle = normalize(query.q.as_deref().unwrap_or_default());
+    read(&state, move |conn| {
         let stock = stock::load(conn)?;
-        let mut list: Vec<(String, RecipeSummary)> = recipes::load_all(conn)?
+        // shortcut: le catalogue entier est lu, filtré et trié en mémoire (sans les étapes) ;
+        // quelques millisecondes à quelques milliers de recettes. Si ça se sent un jour, une
+        // colonne de titre normalisé indexée ferait le tri et la recherche en SQL.
+        let mut list: Vec<(String, RecipeSummary)> = recipes::load_summaries(conn)?
             .into_iter()
-            .map(|recipe| {
-                let summary = RecipeSummary {
-                    availability: Availability::of(&recipe, recipe.servings, &stock),
-                    servings: recipe.servings.get(),
-                    id: recipe.id,
-                    title: recipe.title,
-                };
-                (normalize(&summary.title), summary)
+            .filter_map(|recipe| {
+                let sort = normalize(&recipe.title);
+                if !needle.is_empty() && !sort.contains(&needle) {
+                    return None;
+                }
+                Some((
+                    sort,
+                    RecipeSummary {
+                        availability: Availability::of(&recipe, recipe.servings, &stock),
+                        servings: recipe.servings.get(),
+                        id: recipe.id,
+                        title: recipe.title,
+                    },
+                ))
             })
             .collect();
         list.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(Json(list.into_iter().map(|(_, s)| s).collect()))
+        let total = list.len();
+        list.truncate(SHOWN_MAX);
+        Ok(Json(RecipesView {
+            items: list.into_iter().map(|(_, summary)| summary).collect(),
+            total,
+        }))
     })
     .await
 }
@@ -78,6 +107,9 @@ pub(super) async fn input(
 ) -> Result<Json<RecipeInput>, ApiError> {
     read(&state, move |conn| {
         let recipe = recipes::load(conn, &id)?;
+        if recipe.provenance.source().is_some() {
+            return Err(ApiError::Conflict(Box::new(body(NOT_OURS))));
+        }
         let catalog = products::catalog(conn)?;
         let ingredients = recipe
             .ingredients
@@ -255,9 +287,30 @@ fn view(
         servings: servings.get(),
         minutes: recipe.minutes,
         ingredients: ingredient_views(&recipe, servings, &catalog, &stock),
-        steps: recipe.steps.iter().map(|s| s.text.clone()).collect(),
+        steps: recipe.steps.iter().map(step_view).collect(),
         availability: Availability::of(&recipe, servings, &stock),
+        source: recipe.provenance.source().map(|source| SourceView {
+            note: source.note.clone(),
+            url: source.url.clone(),
+        }),
+        editable: recipe.provenance.source().is_none(),
     })
+}
+
+/// Étape affichée : son réglage du robot en une ligne, et ce qui sort des règles connues de la
+/// machine (un réglage importé n'a été vérifié par personne).
+fn step_view(step: &Step) -> StepView {
+    StepView {
+        text: step.text.clone(),
+        machine: step.machine.as_ref().map(MachineSetting::label),
+        review: step.review,
+        warnings: step.machine.as_ref().map_or_else(Vec::new, |machine| {
+            check_machine(machine)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        }),
+    }
 }
 
 fn ingredient_views(

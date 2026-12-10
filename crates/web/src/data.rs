@@ -5,7 +5,7 @@
 use std::future::Future;
 
 use cuisine_api::{
-    CardView, ProductView, RecipeId, RecipeSummary, RecipeView, ShoppingView, StockView, Topic,
+    CardView, ProductView, RecipeId, RecipeView, RecipesView, ShoppingView, StockView, Topic,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -123,8 +123,11 @@ pub struct Data {
     /// Toutes les cartes, de la plus récente à la plus ancienne.
     pub(crate) cards: Part<Vec<CardView>>,
     pub(crate) products: Part<Vec<ProductView>>,
-    /// Recettes, par titre.
-    pub(crate) recipes: Part<Vec<RecipeSummary>>,
+    /// Recettes trouvées par `search`, par titre, et combien répondent en tout.
+    pub(crate) recipes: Part<RecipesView>,
+    /// Recherche en cours dans les recettes (vide : tout le catalogue). Elle est gardée ici pour
+    /// qu'une relecture annoncée par le serveur ne la perde pas.
+    pub(crate) search: RwSignal<String>,
     /// Liste de courses.
     pub(crate) shopping: Part<ShoppingView>,
     /// Recette ouverte, pour les parts de `open`.
@@ -144,6 +147,7 @@ impl Data {
             cards: Part::new(),
             products: Part::new(),
             recipes: Part::new(),
+            search: RwSignal::new(String::new()),
             recipe: Part::new(),
             shopping: Part::new(),
             open: RwSignal::new(None),
@@ -193,7 +197,13 @@ impl Data {
             Topic::Cards => self.cards.fetch("/cards", self.feedback),
             Topic::Products => self.products.fetch("/products", self.feedback),
             Topic::Recipes => {
-                self.recipes.fetch("/recipes", self.feedback);
+                let search = self.search.get_untracked();
+                let path = if search.is_empty() {
+                    "/recipes".to_owned()
+                } else {
+                    format!("/recipes?q={}", crate::api::in_url(&search))
+                };
+                self.recipes.fetch(&path, self.feedback);
                 self.fetch_recipe();
             }
             Topic::Shopping => self.shopping.fetch("/shopping", self.feedback),

@@ -137,10 +137,37 @@ redéployer. Toutes les sessions sont effacées au démarrage : l'appareil perdu
 L'écran compte trois onglets (navigation latérale sur l'écran du Pi, barre du bas sur téléphone) :
 
 - **Stock** : les produits par rayon, avec recherche, ajout, boutons − / +, correction directe, minimum et péremption facultatifs.
-- **Recettes** : saisie à la main, nombre de parts réglable, faisabilité avec le stock actuel, « Ajouter aux courses » et « J'ai cuisiné » (annulable un court instant).
+- **Recettes** : saisie à la main, nombre de parts réglable, faisabilité avec le stock actuel, « Ajouter aux courses » et « J'ai cuisiné » (annulable un court instant). Recherche par titre, et import des recettes officielles Monsieur Cuisine (ci-dessous).
 - **Courses** : « À acheter » et « Acheté » ; cocher un article lié à un produit l'ajoute au stock. Les ajouts libres sont possibles.
 
 Les modifications apparaissent sans recharger sur les autres écrans connectés. La sauvegarde reste celle du volume `/data` (§2).
+
+### Importer les recettes officielles Monsieur Cuisine
+
+Rien n'est livré avec l'application : **le dépôt et l'image ne contiennent aucune recette du site**. Ce sont
+des recettes de tiers, et les republier n'est pas à nous. Elles arrivent sur l'instance du foyer quand on
+clique sur « Importer les recettes Monsieur Cuisine » dans l'onglet Recettes, et n'en sortent pas : elles
+sont enregistrées privées, avec la mention de leur source.
+
+Ce qu'il faut savoir avant de cliquer :
+
+- Le serveur sort alors sur `https://mc-api.tecpal.com`, l'API publique de l'application du robot, et
+  espace ses requêtes d'une seconde pour rester correct avec le site. **Le premier import dure près d'une
+  heure** pour quelques milliers de fiches ; l'écran affiche l'avancement et une durée restante.
+- Il tourne en tâche de fond : on peut fermer l'onglet, utiliser le reste de l'application, ou l'arrêter
+  avec « Arrêter ». Chaque fiche est enregistrée au fur et à mesure, donc un import interrompu (arrêt
+  demandé, redémarrage du conteneur) reprend où il s'était arrêté au lancement suivant.
+- Les **resynchros** sont rapides : la liste du site annonce la date de mise à jour de chaque fiche, seules
+  les nouvelles et les modifiées sont retéléchargées, et celles qui ont disparu du site sont retirées.
+  Compter une minute. Il n'y a pas de synchro automatique : c'est toujours un clic.
+- Les **ingrédients** sont rattachés aux produits du stock quand le nom correspond ; sinon ils restent non
+  suivis, et la pastille dit « Probablement faisable (N à vérifier) » au lieu de promettre. Plus le
+  catalogue de produits est fourni, plus l'import rattache.
+- Les **réglages du robot** des fiches s'affichent sur chaque étape, marqués « à vérifier » : ils viennent
+  du site, personne ne les a contrôlés, et les règles de sécurité connues sont celles du Connect (voir
+  `crates/core/src/machine.rs`). Ce qui sort de ces règles est dit sous l'étape.
+- Une recette importée **ne se modifie pas** dans le formulaire : la saisie ne sait pas dire un réglage du
+  robot, et la resynchro écraserait la modification. Elle se supprime, par contre.
 
 ## 4. NPM Plus (reverse proxy HTTPS)
 
