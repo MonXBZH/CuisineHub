@@ -189,11 +189,12 @@ pub fn import(
         StoreError::Invalid("Une recette importée a un titre lisible.".to_owned())
     })?;
     let servings = checked_servings(recipe.servings.get())?;
-    if recipe.minutes > MINUTES_MAX {
-        return Err(StoreError::Invalid(format!(
-            "La durée doit être entre 0 et {MINUTES_MAX} minutes."
-        )));
-    }
+    // Le site annonce la durée totale, repos compris : pains au levain, confits et cannelés
+    // dépassent les 24 h que la colonne accepte. Refuser perdrait la recette entière pour une
+    // indication ; la ramener au plafond garde la fiche, et ses étapes disent le vrai repos.
+    // shortcut: une durée au-delà de 24 h s'affiche « 24 h », à revoir le jour où le plafond
+    // de la colonne `minutes` monte (migration qui reconstruit `recipes`).
+    let minutes = recipe.minutes.min(MINUTES_MAX);
     if recipe.ingredients.len() > IMPORTED_ITEMS_MAX || recipe.steps.len() > IMPORTED_ITEMS_MAX {
         return Err(StoreError::Invalid(format!(
             "Fiche trop longue : {IMPORTED_ITEMS_MAX} ingrédients et étapes au plus."
@@ -202,7 +203,7 @@ pub fn import(
     let head = ImportedHead {
         title: &title,
         servings: servings.get(),
-        minutes: recipe.minutes,
+        minutes,
         now,
         note: &source.note,
         url: source.url.as_deref(),
@@ -1084,6 +1085,18 @@ mod tests {
             Some(LABEL_MAX_CHARS)
         );
         assert_eq!(stored.steps[0].text.chars().count(), STEP_MAX_CHARS);
+    }
+
+    #[test]
+    fn a_sheet_that_rests_for_days_is_kept_with_its_duration_brought_back_to_the_cap() {
+        let mut conn = memory_db();
+        let tx = conn.transaction().unwrap();
+        let mut cannele = fiche("Cannelés bordelais");
+        cannele.minutes = 1580;
+        import(&tx, &cannele, "255", "a", T0).expect("la fiche est gardée");
+        let stored = load_all(&tx).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].minutes, MINUTES_MAX);
     }
 
     #[test]

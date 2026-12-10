@@ -30,6 +30,16 @@ pub fn parts_label(servings: u32) -> String {
     format!("{servings} part{}", if servings > 1 { "s" } else { "" })
 }
 
+/// Durée lisible d'un coup d'œil : « 45 min », « 1 h 30 », « 24 h ». Les recettes importées à
+/// long repos se comptent en heures, et « 1440 min » ne se lit pas.
+pub fn duration_label(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, rest) => format!("{rest} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, rest) => format!("{hours} h {rest:02}"),
+    }
+}
+
 /// Badge de faisabilité : classe CSS, texte.
 pub fn badge(availability: Availability) -> (&'static str, String) {
     match availability {
@@ -76,7 +86,7 @@ pub fn RecipeSheet(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoV
                 view! {
                     <p class="meta">
                         <span class=format!("tag {class}")>{text}</span>
-                        {(minutes > 0).then(|| format!("{minutes} min"))}
+                        {(minutes > 0).then(|| duration_label(minutes))}
                     </p>
                 }
             })
@@ -370,6 +380,15 @@ mod tests {
         assert_eq!(added_text(0, 4), "Rien à ajouter.");
         assert_eq!(added_text(2, 4), "Ajouté aux courses pour 4 parts.");
         assert_eq!(added_text(2, 1), "Ajouté aux courses pour 1 part.");
+    }
+
+    #[test]
+    fn a_long_rest_reads_in_hours() {
+        assert_eq!(duration_label(45), "45 min");
+        assert_eq!(duration_label(60), "1 h");
+        assert_eq!(duration_label(90), "1 h 30");
+        assert_eq!(duration_label(65), "1 h 05");
+        assert_eq!(duration_label(1440), "24 h");
     }
 
     #[test]

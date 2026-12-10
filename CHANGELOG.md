@@ -23,6 +23,8 @@ mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 - La liste des recettes ne renvoie plus que les cent premières et dit combien répondent en tout : au-delà, la recherche prend le relais.
 - Une recette importée ne se modifie pas dans le formulaire : la saisie ne sait pas dire un réglage du robot, et la resynchro écraserait la modification.
 - Le plafond de cinq cents recettes ne compte plus que celles saisies à la main : un catalogue importé ne prend pas la place.
+- La durée d'une recette s'écrit en heures quand elle en fait plus d'une : « 3 h 45 » au lieu de « 225 min ».
+- Une recette importée qui annonce plus de vingt-quatre heures est gardée, sa durée ramenée à vingt-quatre heures : ses étapes disent le vrai temps de repos. Les pains au levain, confits et cannelés entraient sinon dans aucun import.
 
 ## 0.3.0 — 2026-12-09
 
