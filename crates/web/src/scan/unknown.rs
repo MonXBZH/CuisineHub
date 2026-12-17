@@ -19,7 +19,7 @@ fn unit_value(unit: Option<Unit>) -> &'static str {
     match unit {
         Some(Unit::Ml) => "ml",
         Some(Unit::Pc) => "pc",
-        _ => "g",
+        None | Some(Unit::G) => "g",
     }
 }
 
@@ -77,10 +77,10 @@ pub(super) fn UnknownSheet(scanner: Scanner, sheet: ScanUnknown) -> impl IntoVie
             };
             let code = code.clone();
             busy.set(true);
-            let request = create_and_link(new, code);
+            let request = create_and_link(new, code.clone());
             data.act_with(request, CREATE_TOPICS, move |done| {
                 busy.try_set(false);
-                scanner.settle(done);
+                scanner.settle(&code, done);
             });
         }
     };
@@ -108,11 +108,17 @@ pub(super) fn UnknownSheet(scanner: Scanner, sheet: ScanUnknown) -> impl IntoVie
                 <button
                     class="btn"
                     type="button"
+                    disabled=move || busy.get()
                     on:click=move |_| linking.update(|linking| *linking = !*linking)
                 >
                     {move || if linking.get() { "Créer un produit" } else { "C'est un produit que j'ai déjà" }}
                 </button>
-                <button class="btn" type="button" on:click=ignore>
+                <button
+                    class="btn"
+                    type="button"
+                    disabled=move || busy.get()
+                    on:click=ignore
+                >
                     "Ignorer"
                 </button>
             </div>
@@ -137,7 +143,8 @@ fn LinkForm(scanner: Scanner, code: String, busy: RwSignal<bool>) -> impl IntoVi
             )
         });
         let Some(product) = found else {
-            return data.feedback.message.set(Some(PICK_PRODUCT.to_owned()));
+            data.feedback.message.set(Some(PICK_PRODUCT.to_owned()));
+            return;
         };
         busy.set(true);
         let link = ScanLink {
@@ -145,9 +152,10 @@ fn LinkForm(scanner: Scanner, code: String, busy: RwSignal<bool>) -> impl IntoVi
             product,
         };
         let request = api::post::<Scanned>("/scan/link".to_owned(), link);
+        let code = code.clone();
         data.act_with(request, LINK_TOPICS, move |done| {
             busy.try_set(false);
-            scanner.settle(done);
+            scanner.settle(&code, done);
         });
     };
     view! {

@@ -147,29 +147,35 @@ impl Scanner {
         }
     }
 
-    /// Ferme la fiche et rend la caméra ; le code reste « vu » pour ne pas la rouvrir aussitôt.
-    fn close_sheet(self, code: &str) {
+    /// Ferme la fiche et rend la caméra ; la pause compte comme une présence : aucun code
+    /// encore dans l'image n'est recompté.
+    fn close_sheet(self) {
         self.unknown.set(None);
-        self.repeat.update_value(|r| {
-            r.accept(code, js_sys::Date::now());
-        });
+        self.repeat.update_value(|r| r.resume(js_sys::Date::now()));
     }
 
     /// « Ignorer » : rien n'est envoyé, le code reste dans la liste.
     fn dismiss_sheet(self) {
         if let Some(sheet) = self.unknown.get_untracked() {
             self.lines
-                .update(|lines| lines.insert(0, Line::Unknown(sheet.code.clone())));
-            self.close_sheet(&sheet.code);
+                .update(|lines| lines.insert(0, Line::Unknown(sheet.code)));
+            self.close_sheet();
         }
     }
 
-    /// Fin d'un rattachement : ligne ajoutée et fiche fermée ; sinon (refus) la fiche reste.
-    fn settle(self, done: Option<Scanned>) {
+    /// Fin d'un rattachement du code `code` : ligne ajoutée, et fiche fermée si c'est encore la
+    /// sienne ; en cas de refus la fiche reste. Sans effet si le scanner est déjà fermé.
+    fn settle(self, code: &str, done: Option<Scanned>) {
+        let Some(same) = self
+            .unknown
+            .try_with_untracked(|sheet| sheet.as_ref().is_some_and(|sheet| sheet.code == code))
+        else {
+            return;
+        };
         if let Some(Scanned::Added(added)) = done {
             self.push_added(added);
-            if let Some(sheet) = self.unknown.get_untracked() {
-                self.close_sheet(&sheet.code);
+            if same {
+                self.close_sheet();
             }
         }
     }
@@ -225,25 +231,26 @@ impl Scanner {
                 .collect();
             let now = js_sys::Date::now();
             if let Some(Some(code)) = self.repeat.try_update_value(|r| r.first_new(codes, now)) {
-                self.send(code, false);
+                self.send(&code, false);
             }
         });
     }
 
     /// `POST /api/scan` ; `manual` : code saisi à la main.
-    fn send(self, code: String, manual: bool) {
+    fn send(self, code: &str, manual: bool) {
         self.sending.set(true);
-        let request = api::post::<Scanned>("/scan".to_owned(), ScanRequest { code: code.clone() });
+        let request = api::post::<Scanned>(
+            "/scan".to_owned(),
+            ScanRequest {
+                code: code.to_owned(),
+            },
+        );
         self.data.act_with(request, SCAN_TOPICS, move |done| {
             if self.sending.try_set(false).is_some() {
                 return; // scanner fermé entre-temps
             }
-            if !manual {
-                // Le temps de la requête n'est pas une absence du code devant la caméra.
-                self.repeat.update_value(|r| {
-                    r.accept(&code, js_sys::Date::now());
-                });
-            }
+            // Le temps de la requête n'est pas une absence des codes devant la caméra.
+            self.repeat.update_value(|r| r.resume(js_sys::Date::now()));
             match done {
                 Some(Scanned::Added(added)) => self.push_added(added),
                 Some(Scanned::Unknown(unknown)) => self.unknown.set(Some(unknown)),
@@ -379,7 +386,7 @@ fn ManualEntry(scanner: Scanner) -> impl IntoView {
         ev.prevent_default();
         let code = scanner.typed.get_untracked().trim().to_owned();
         if !code.is_empty() && !scanner.sending.get_untracked() {
-            scanner.send(code, true);
+            scanner.send(&code, true);
         }
     };
     view! {

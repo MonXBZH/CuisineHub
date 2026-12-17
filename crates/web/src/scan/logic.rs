@@ -37,6 +37,13 @@ impl Repeat {
         true
     }
 
+    /// Fin d'une pause (requête, fiche) : tous les codes connus comptent comme présents à `now_ms`.
+    pub fn resume(&mut self, now_ms: f64) {
+        for (_, at) in &mut self.seen {
+            *at = now_ms;
+        }
+    }
+
     /// Lectures d'une image : les codes déjà connus remettent leur horloge à l'heure ; le
     /// premier code neuf est rendu et noté (un seul envoi par image). Les autres codes neufs ne
     /// sont pas notés : un tour suivant les enverra, un par un.
@@ -135,6 +142,19 @@ mod tests {
             .filter_map(|tick| repeat.first_new(frame(), f64::from(tick) * 200.0))
             .collect();
         assert_eq!(sent, [MILK, BUTTER]);
+    }
+
+    #[test]
+    fn pause_counts_as_presence() {
+        let mut repeat = Repeat::default();
+        let frame = || vec![MILK.to_owned(), BUTTER.to_owned()];
+        assert_eq!(repeat.first_new(frame(), 0.0).as_deref(), Some(MILK));
+        assert_eq!(repeat.first_new(frame(), 200.0).as_deref(), Some(BUTTER));
+        repeat.resume(20_000.0);
+        assert_eq!(repeat.first_new(frame(), 20_200.0), None);
+        // Absents plus de 3 s après la reprise : de nouveau comptés.
+        assert_eq!(repeat.first_new(vec![], 23_300.0), None);
+        assert_eq!(repeat.first_new(frame(), 23_400.0).as_deref(), Some(MILK));
     }
 
     #[test]
