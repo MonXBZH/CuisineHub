@@ -1,6 +1,7 @@
 //! Règles du scan côté écran, sans navigateur (testées sur l'hôte) : code lu par la caméra,
 //! anti-doublon de 3 s, délai d'annulation.
 
+use cuisine_api::LookupOutcome;
 use cuisine_core::Barcode;
 
 /// Code tenu devant la caméra : relu dans ce délai, il ne compte pas une deuxième fois.
@@ -36,16 +37,30 @@ impl Repeat {
         true
     }
 
-    /// Lectures d'une image : toutes remettent leur horloge à l'heure ; le premier code qui
-    /// compte est rendu (un seul envoi par image).
+    /// Lectures d'une image : les codes déjà connus remettent leur horloge à l'heure ; le
+    /// premier code neuf est rendu et noté (un seul envoi par image). Les autres codes neufs ne
+    /// sont pas notés : un tour suivant les enverra, un par un.
     pub fn first_new(&mut self, codes: Vec<String>, now_ms: f64) -> Option<String> {
         let mut first = None;
         for code in codes {
-            if self.accept(&code, now_ms) && first.is_none() {
+            let known = self
+                .seen
+                .iter()
+                .any(|(seen, at)| *seen == code && now_ms - at < REPEAT_MS);
+            if (known || first.is_none()) && self.accept(&code, now_ms) {
                 first = Some(code);
             }
         }
         first
+    }
+}
+
+/// Message d'une recherche Open Food Facts sans fiche ; `None` : une fiche existe.
+pub fn lookup_message(outcome: LookupOutcome) -> Option<&'static str> {
+    match outcome {
+        LookupOutcome::NotFound => Some("Produit inconnu d'Open Food Facts"),
+        LookupOutcome::Unavailable => Some("Recherche impossible pour l'instant"),
+        LookupOutcome::Found => None,
     }
 }
 
@@ -106,9 +121,33 @@ mod tests {
         let mut repeat = Repeat::default();
         let frame = || vec![MILK.to_owned(), BUTTER.to_owned()];
         assert_eq!(repeat.first_new(frame(), 0.0).as_deref(), Some(MILK));
-        // Le beurre a été vu dans la même image : il ne compte pas au tour suivant.
-        assert_eq!(repeat.first_new(frame(), 200.0), None);
-        assert_eq!(repeat.first_new(vec![BUTTER.to_owned()], 400.0), None);
+        // Le beurre n'a pas été envoyé : il passe au tour suivant, puis plus rien.
+        assert_eq!(repeat.first_new(frame(), 200.0).as_deref(), Some(BUTTER));
+        assert_eq!(repeat.first_new(frame(), 400.0), None);
+        assert_eq!(repeat.first_new(vec![BUTTER.to_owned()], 600.0), None);
+    }
+
+    #[test]
+    fn two_new_codes_in_one_frame_are_both_sent_on_successive_ticks() {
+        let mut repeat = Repeat::default();
+        let frame = || vec![MILK.to_owned(), BUTTER.to_owned()];
+        let sent: Vec<_> = (0..5)
+            .filter_map(|tick| repeat.first_new(frame(), f64::from(tick) * 200.0))
+            .collect();
+        assert_eq!(sent, [MILK, BUTTER]);
+    }
+
+    #[test]
+    fn lookup_message_matches_the_spec() {
+        assert_eq!(
+            lookup_message(LookupOutcome::NotFound),
+            Some("Produit inconnu d'Open Food Facts")
+        );
+        assert_eq!(
+            lookup_message(LookupOutcome::Unavailable),
+            Some("Recherche impossible pour l'instant")
+        );
+        assert_eq!(lookup_message(LookupOutcome::Found), None);
     }
 
     #[test]

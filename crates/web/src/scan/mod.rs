@@ -3,6 +3,7 @@
 
 mod camera;
 pub(crate) mod logic;
+mod unknown;
 
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use web_sys::MediaStream;
 use crate::api;
 use crate::data::Data;
 use logic::{Repeat, can_undo, code_from_detection};
+use unknown::UnknownSheet;
 
 /// Cadence de lecture de l'image (≈ 5 lectures par seconde).
 const TICK: Duration = Duration::from_millis(200);
@@ -33,7 +35,7 @@ enum Line {
         at_ms: f64,
         undone: bool,
     },
-    /// Code inconnu du foyer.
+    /// Code inconnu du foyer, ignoré.
     Unknown(String),
 }
 
@@ -67,7 +69,7 @@ struct Scanner {
     sending: RwSignal<bool>,
     undoing: RwSignal<bool>,
     lines: RwSignal<Vec<Line>>,
-    /// Dernier code inconnu, gardé pour sa fiche.
+    /// Code inconnu dont la fiche est ouverte : la caméra est en pause.
     unknown: RwSignal<Option<ScanUnknown>>,
     /// Pourquoi la caméra ne sert pas.
     trouble: RwSignal<Option<&'static str>>,
@@ -140,12 +142,55 @@ impl Scanner {
         if let Some(stream) = self.stream.try_update_value(Option::take).flatten() {
             camera::stop(&stream);
         }
+        if let Some(video) = self.video.get_untracked() {
+            video.set_src_object(None);
+        }
+    }
+
+    /// Ferme la fiche et rend la caméra ; le code reste « vu » pour ne pas la rouvrir aussitôt.
+    fn close_sheet(self, code: &str) {
+        self.unknown.set(None);
+        self.repeat.update_value(|r| {
+            r.accept(code, js_sys::Date::now());
+        });
+    }
+
+    /// « Ignorer » : rien n'est envoyé, le code reste dans la liste.
+    fn dismiss_sheet(self) {
+        if let Some(sheet) = self.unknown.get_untracked() {
+            self.lines
+                .update(|lines| lines.insert(0, Line::Unknown(sheet.code.clone())));
+            self.close_sheet(&sheet.code);
+        }
+    }
+
+    /// Fin d'un rattachement : ligne ajoutée et fiche fermée ; sinon (refus) la fiche reste.
+    fn settle(self, done: Option<Scanned>) {
+        if let Some(Scanned::Added(added)) = done {
+            self.push_added(added);
+            if let Some(sheet) = self.unknown.get_untracked() {
+                self.close_sheet(&sheet.code);
+            }
+        }
+    }
+
+    fn push_added(self, added: ScanAdded) {
+        camera::vibrate();
+        let line = Line::Added {
+            added,
+            at_ms: js_sys::Date::now(),
+            undone: false,
+        };
+        self.lines.update(|lines| lines.insert(0, line));
     }
 
     /// Un tour de boucle : lit l'image si rien n'est en cours.
     fn tick(self) {
         self.now.set(js_sys::Date::now());
-        if self.detecting.get_value() || self.sending.get_untracked() {
+        if self.detecting.get_value()
+            || self.sending.get_untracked()
+            || self.unknown.with_untracked(Option::is_some)
+        {
             return;
         }
         let Some(video) = self.video.get_untracked() else {
@@ -171,7 +216,7 @@ impl Scanner {
                 return; // scanner fermé entre-temps
             }
             // Une saisie manuelle partie entre-temps : l'image n'est pas consommée.
-            if self.sending.get_untracked() {
+            if self.sending.get_untracked() || self.unknown.with_untracked(Option::is_some) {
                 return;
             }
             let codes = found
@@ -199,23 +244,11 @@ impl Scanner {
                     r.accept(&code, js_sys::Date::now());
                 });
             }
-            let line = match done {
-                Some(Scanned::Added(added)) => {
-                    camera::vibrate();
-                    Line::Added {
-                        added,
-                        at_ms: js_sys::Date::now(),
-                        undone: false,
-                    }
-                }
-                Some(Scanned::Unknown(unknown)) => {
-                    let line = Line::Unknown(unknown.code.clone());
-                    self.unknown.set(Some(unknown));
-                    line
-                }
+            match done {
+                Some(Scanned::Added(added)) => self.push_added(added),
+                Some(Scanned::Unknown(unknown)) => self.unknown.set(Some(unknown)),
                 None => return,
-            };
-            self.lines.update(|lines| lines.insert(0, line));
+            }
             if manual {
                 self.typed.set(String::new());
             }
@@ -297,6 +330,7 @@ pub fn ScanPanel(data: Data, open: RwSignal<bool>) -> impl IntoView {
                 playsinline=true
                 hidden=move || scanner.trouble.with(Option::is_some)
             ></video>
+            {move || scanner.unknown.get().map(|sheet| view! { <UnknownSheet scanner sheet /> })}
             {move || scanner.trouble.get().map(|why| view! { <p class="notice" role="alert">{why}</p> })}
             <ul class="scan-lines" aria-live="polite">
                 {move || scanner.lines.get().into_iter().map(line_view).collect_view()}
