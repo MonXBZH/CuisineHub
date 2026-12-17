@@ -9,6 +9,17 @@ un test refuse deux fois la même version ou un ordre cassé. Les titres reconnu
 `### Modifié` et `### Corrigé`, et chaque ligne est une puce `- ` tenant sur UNE ligne, sans indentation ni
 mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 
+## 0.5.0 — 2026-12-17
+
+### Ajouté
+- Le bouton Scanner de l'onglet Stock lit le code-barres d'un article avec la caméra du téléphone Android.
+- Un code déjà connu ajoute un paquet au stock, et le téléphone vibre pour le confirmer.
+- Un bouton Annuler le dernier défait le dernier scan pendant quinze minutes.
+- Le code se saisit aussi à la main quand la caméra ne le lit pas.
+- Un code inconnu ouvre une fiche déjà remplie par Open Food Facts : nom, marque, contenance et rayon se corrigent avant de créer le produit.
+- Un article déjà dans le stock peut être relié à son code, et un code sans intérêt s'ignore.
+- Seul le numéro du code part vers Open Food Facts, rien du foyer, et le réglage CUISINEHUB_OFF_URL permet de changer d'adresse ou de couper ces recherches.
+
 ## 0.4.0 — 2026-12-10
 
 ### Ajouté
