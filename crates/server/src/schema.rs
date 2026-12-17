@@ -166,7 +166,7 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID, STRICT;
     CREATE INDEX barcodes_product ON barcodes (product_id);
     CREATE TABLE scan_events (
-        id         INTEGER PRIMARY KEY,
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
         product_id TEXT NOT NULL REFERENCES products (id) ON DELETE CASCADE,
         added      INTEGER NOT NULL CHECK (added >= 0),
         created_at INTEGER NOT NULL,
@@ -180,6 +180,7 @@ const MIGRATIONS: &[&str] = &[
         categories TEXT NOT NULL CHECK (json_valid(categories)),
         fetched_at INTEGER NOT NULL
     ) WITHOUT ROWID, STRICT;
+    CREATE INDEX off_cache_fetched_at ON off_cache (fetched_at);
 ",
 ];
 

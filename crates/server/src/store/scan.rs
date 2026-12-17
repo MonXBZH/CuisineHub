@@ -3,7 +3,6 @@
 
 use chrono::NaiveDate;
 use cuisine_core::{Barcode, ProductId, Qty};
-use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use super::{StoreError, check_cap, products, stock};
@@ -207,8 +206,11 @@ pub fn cached(conn: &Connection, code: &Barcode, now: i64) -> Result<Option<Cach
     if now.saturating_sub(fetched_at) > ttl {
         return Ok(None);
     }
-    answer.categories = serde_json::from_str(&categories)
-        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(4, Type::Text, Box::new(e)))?;
+    // Catégories illisibles : on traite l'entrée comme absente, elle sera réécrite au prochain appel.
+    let Ok(categories) = serde_json::from_str(&categories) else {
+        return Ok(None);
+    };
+    answer.categories = categories;
     Ok(Some(answer))
 }
 
@@ -226,6 +228,15 @@ pub fn remember(
         "DELETE FROM off_cache WHERE fetched_at < ?1",
         [now.saturating_sub(FOUND_TTL_SECONDS)],
     )?;
+    // Un code inconnu ne garde aucun détail, quoi que l'appelant ait passé.
+    let empty = Cached {
+        found: false,
+        name: None,
+        brands: None,
+        quantity: None,
+        categories: Vec::new(),
+    };
+    let answer = if answer.found { answer } else { &empty };
     let categories = serde_json::to_string(&answer.categories)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     tx.execute(
@@ -275,9 +286,18 @@ mod tests {
     }
 
     fn answer(found: bool) -> Cached {
+        if !found {
+            return Cached {
+                found,
+                name: None,
+                brands: None,
+                quantity: None,
+                categories: Vec::new(),
+            };
+        }
         Cached {
             found,
-            name: found.then(|| "Lait demi-écrémé".to_owned()),
+            name: Some("Lait demi-écrémé".to_owned()),
             brands: None,
             quantity: Some("1 l".to_owned()),
             categories: vec!["en:milks".to_owned(), "en:dairies".to_owned()],
@@ -506,6 +526,50 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM off_cache", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 1, "l'entrée de 31 jours est purgée");
+    }
+
+    #[test]
+    fn undo_ids_are_never_reused_after_a_purge() {
+        let mut conn = memory_db();
+        let tx = conn.transaction().unwrap();
+        let milk = milk(&tx);
+        let old = add_pack(&tx, &milk, day(), T0).unwrap();
+        tx.execute("DELETE FROM scan_events", []).unwrap();
+        let new = add_pack(&tx, &milk, day(), T0 + 1).unwrap();
+        assert!(new.undo > old.undo);
+    }
+
+    #[test]
+    fn unreadable_categories_are_a_cache_miss() {
+        let mut conn = memory_db();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO off_cache (code, found, categories, fetched_at)
+             VALUES (?1, 1, '{\"a\":1}', ?2)",
+            rusqlite::params![nutella().as_str(), T0],
+        )
+        .unwrap();
+        assert_eq!(cached(&tx, &nutella(), T0).unwrap(), None);
+    }
+
+    #[test]
+    fn remember_unknown_stores_no_details() {
+        let mut conn = memory_db();
+        let tx = conn.transaction().unwrap();
+        let mut noisy = answer(true);
+        noisy.found = false;
+        remember(&tx, &nutella(), &noisy, T0).unwrap();
+        let got = cached(&tx, &nutella(), T0).unwrap().unwrap();
+        assert_eq!(
+            got,
+            Cached {
+                found: false,
+                name: None,
+                brands: None,
+                quantity: None,
+                categories: vec![]
+            }
+        );
     }
 
     #[test]
