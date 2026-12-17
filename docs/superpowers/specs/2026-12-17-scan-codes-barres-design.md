@@ -19,7 +19,7 @@ Pourquoi : la saisie à la main au déballage est la corvée qui fait décrocher
 - Produit inconnu → caméra en pause, fiche pré-remplie (nom, unité, paquet, rayon proposé) → « Créer » ou
   « C'est un produit que j'ai déjà » → +1 paquet et code mémorisé.
 - Saisie manuelle des chiffres (code abîmé, navigateur sans lecteur).
-- Le stock du Pi se met à jour en direct (SSE existant).
+- Le stock se met à jour en direct sur les autres écrans (SSE existant).
 
 **Non-objectifs (cette version)** : iPhone / Safari / Firefox (pas de lecteur natif) au-delà de la saisie
 manuelle ; cocher les courses en magasin ; rattacher les EAN des tickets Leclerc ; décodage côté serveur ou
@@ -44,7 +44,8 @@ dans le Stock).
 - En-têtes : aujourd'hui `Permissions-Policy: camera=()` (crates/server/src/auth/routes.rs) — à passer en
   `camera=(self)` ; le reste inchangé. La CSP n'a pas à changer (`getUserMedia` + `<video>.srcObject`).
 - `getUserMedia` exige un contexte sûr : HTTPS en production (NPM Plus), `localhost` en local.
-- Le Pi n'a pas de caméra : le scan se fait au téléphone ; le bouton reste visible partout et, sans caméra ni
+- Le serveur tourne dans le conteneur Docker existant (pas de Pi pour l'instant, pas de second conteneur) :
+  c'est lui qui appelle Open Food Facts. Le scan se fait au téléphone ; le bouton reste visible partout et, sans caméra ni
   lecteur, ouvre directement la saisie manuelle.
 - Client HTTP sortant : `ureq` déjà utilisé par `crates/server/src/sync.rs` (délais, agent dédié) — réutiliser
   ce motif, pas de nouvelle dépendance HTTP.
@@ -120,7 +121,8 @@ Bouton **« Scanner »** dans l'onglet Stock (à côté de « + Ajouter »).
    - délai court (≈ 4 s) ; échec ou délai → fiche vide, jamais d'erreur bloquante ;
    - réponse validée comme une saisie (longueurs, caractères de contrôle) puis mise en **cache** : 30 jours pour
      un produit trouvé, 1 jour pour « inconnu », rien pour une panne ;
-   - au plus une requête à la fois vers Open Food Facts, très en dessous de leur limite.
+   - au plus une requête à la fois vers Open Food Facts, très en dessous de leur limite : une deuxième
+     recherche **attend son tour** (verrou asynchrone), puis fait sa propre requête avec le même délai.
 7. **Rayon proposé** : correspondance simple catégories OFF → rayons du hub (ex. `en:dairies` → Crèmerie,
    `en:beverages` → Boissons, `en:frozen-foods` → Surgelés…), première correspondance gagnante, sinon « Autre ».
    Logique pure dans `cuisine-core`, testée.
@@ -138,8 +140,9 @@ Bouton **« Scanner »** dans l'onglet Stock (à côté de « + Ajouter »).
      l'annulation d'une cuisson).
    - « C'est un produit que j'ai déjà » : la suggestion Open Food Facts est ignorée, le paquet et l'unité du
      produit existant font foi.
-   - Si une requête Open Food Facts est déjà en cours, une autre recherche n'attend pas : fiche vide
-     (« Recherche impossible pour l'instant »), le cache servira au prochain passage.
+   - Deux inconnus scannés coup sur coup : le second attend la fin de la recherche du premier (≈ 1 s en
+     temps normal, 8 s au pire) et reçoit sa suggestion ; le téléphone continue de scanner pendant ce temps
+     (choix de l'utilisateur du 17/12 : « au plus simple »).
    - Attribution (licence ODbL) : la fiche pré-remplie affiche « Données Open Food Facts ».
 
 ## 7. Côté serveur (proposition, le plan détaille)
@@ -183,5 +186,6 @@ détection, table catégories → rayons complète, liste d'exemples de contenan
   panne OFF → « inconnu » sans suggestion, `Permissions-Policy: camera=(self)`) ; écran (fonctions pures).
 - Manuel, sur le téléphone Android réel (seul endroit où la caméra existe) : connu → +1 ; code tenu devant la
   caméra → un seul ajout ; deux passages à 5 s → deux ajouts ; inconnu trouvé par OFF → fiche correcte ; inconnu
-  absent d'OFF → fiche vide ; « Annuler le dernier » ; Pi mis à jour en direct ; mode avion pendant une fiche
+  absent d'OFF → fiche vide ; « Annuler le dernier » ; autre écran mis à jour en direct ; deux inconnus
+  d'affilée → deux fiches pré-remplies ; mode avion pendant une fiche
   inconnue → fiche vide, pas de blocage.
