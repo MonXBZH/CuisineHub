@@ -28,6 +28,8 @@ pub fn config() -> &'static Config {
             "CUISINEHUB_USER" => Some(USER.to_owned()),
             "CUISINEHUB_PASSWORD" => Some(PASSWORD.to_owned()),
             "CUISINEHUB_TRUSTED_PROXY" => Some("10.0.0.0/24".to_owned()),
+            // Jamais d'appel à Internet depuis les tests.
+            "CUISINEHUB_OFF_URL" => Some(String::new()),
             _ => None,
         })
         .expect("configuration de test")

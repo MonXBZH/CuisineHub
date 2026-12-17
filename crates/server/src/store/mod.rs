@@ -70,7 +70,7 @@ fn checked_text<'a>(text: &'a str, what: &str, max_chars: usize) -> Result<&'a s
 
 /// Caractères invisibles ou de contrôle du sens d'écriture : un nom qui s'affiche pareil qu'un
 /// autre sans être égal tromperait l'unicité et l'écran.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 

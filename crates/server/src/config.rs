@@ -19,6 +19,10 @@ pub const TRUSTED_PROXY_VAR: &str = "CUISINEHUB_TRUSTED_PROXY";
 /// Dossier des fichiers de l'écran construits par `trunk` (`CUISINEHUB_WEB_DIR`).
 pub const WEB_DIR_VAR: &str = "CUISINEHUB_WEB_DIR";
 
+/// Base de l'API Open Food Facts (`CUISINEHUB_OFF_URL`) : absente = le site public, vide = recherche désactivée.
+pub const OFF_URL_VAR: &str = "CUISINEHUB_OFF_URL";
+
+const DEFAULT_OFF_URL: &str = "https://world.openfoodfacts.org";
 const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
 const DEFAULT_DB: &str = "/data/cuisinehub.db";
 const DEFAULT_WEB_DIR: &str = "/app/web";
@@ -38,6 +42,8 @@ pub struct Config {
     pub web_dir: Option<PathBuf>,
     /// Fuseau du foyer (`CUISINEHUB_TZ`) : date du jour des péremptions.
     pub household: Household,
+    /// Base d'Open Food Facts (absente : recherche désactivée).
+    pub off_url: Option<String>,
     /// Avertissements de démarrage à journaliser (ex. mot de passe en clair).
     pub warnings: Vec<String>,
 }
@@ -82,6 +88,7 @@ impl Config {
             &db_path,
             &mut warnings,
         )?;
+        let off_url = off_url_from_lookup(&lookup)?;
         Ok(Self {
             addr,
             db_path,
@@ -89,6 +96,7 @@ impl Config {
             trusted_proxy,
             web_dir,
             household,
+            off_url,
             warnings,
         })
     }
@@ -115,6 +123,21 @@ impl Config {
     pub fn probe_addr(&self) -> SocketAddr {
         probe_target(self.addr)
     }
+}
+
+/// Base d'Open Food Facts : défaut public, vide pour désactiver, sinon une URL `http(s)://`.
+fn off_url_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
+    let Some(raw) = lookup(OFF_URL_VAR) else {
+        return Ok(Some(DEFAULT_OFF_URL.to_owned()));
+    };
+    let url = raw.trim();
+    if url.is_empty() {
+        return Ok(None);
+    }
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        bail!("{OFF_URL_VAR} invalide : attendu une adresse en https:// ou http://");
+    }
+    Ok(Some(url.trim_end_matches('/').to_owned()))
 }
 
 fn db_path_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> PathBuf {
@@ -215,6 +238,19 @@ mod tests {
                     _ => None,
                 })
         })
+    }
+
+    #[test]
+    fn off_url_defaults_can_be_disabled_and_must_be_http() {
+        assert_eq!(
+            config(&[]).expect("défaut").off_url.as_deref(),
+            Some("https://world.openfoodfacts.org")
+        );
+        assert_eq!(config(&[(OFF_URL_VAR, " ")]).expect("vide").off_url, None);
+        let c = config(&[(OFF_URL_VAR, "http://127.0.0.1:9/")]).expect("http");
+        assert_eq!(c.off_url.as_deref(), Some("http://127.0.0.1:9"));
+        let err = config(&[(OFF_URL_VAR, "ftp://x")]).expect_err("ftp");
+        assert!(err.to_string().contains(OFF_URL_VAR), "{err:#}");
     }
 
     #[test]
