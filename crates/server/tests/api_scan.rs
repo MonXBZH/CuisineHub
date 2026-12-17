@@ -234,8 +234,8 @@ async fn scan_typed_upc_e_is_expanded() {
     let hub = hub();
     let cookie = log_in(&hub, VISITOR).await;
 
-    // « 01234565 » est aussi un EAN-8 valide : sans format, le repli ne vaut que pour un contrôle
-    // faux en EAN-8.
+    // « 00000019 » échoue au contrôle EAN-8 (il faudrait 7) : seul le repli UPC-E l'accepte. Un
+    // code valide dans les deux familles reste un EAN-8, faute de format.
     let (status, body) = scan(&hub, &cookie, "00000019").await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
