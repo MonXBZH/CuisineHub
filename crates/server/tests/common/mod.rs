@@ -52,6 +52,21 @@ pub fn hub() -> Hub {
     }
 }
 
+/// Comme [`hub`], avec Open Food Facts pointé sur `off_url` (faux serveur local).
+pub fn hub_with_off(off_url: &str) -> Hub {
+    let dir = tempfile::tempdir().expect("dossier temporaire");
+    let db = Database::open(&dir.path().join("cuisinehub.db")).expect("base ouverte");
+    let config = Config {
+        off_url: Some(off_url.to_owned()),
+        ..config().clone()
+    };
+    Hub {
+        router: app(db.clone(), &config),
+        db,
+        _dir: dir,
+    }
+}
+
 pub fn peer(addr: &str) -> SocketAddr {
     addr.parse().expect("adresse")
 }

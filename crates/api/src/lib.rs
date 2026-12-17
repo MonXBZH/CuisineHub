@@ -534,6 +534,87 @@ pub struct CheckProduct {
     pub amount: Option<String>,
 }
 
+/// `POST /api/scan` : un code lu par la caméra (ou saisi).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanRequest {
+    /// Code lu ; le serveur le normalise (EAN-13, EAN-8, UPC-A, UPC-E).
+    pub code: String,
+}
+
+/// `POST /api/scan/link` : rattache le code à un produit, puis ajoute un paquet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanLink {
+    /// Code lu.
+    pub code: String,
+    /// Produit auquel le rattacher.
+    pub product: ProductId,
+}
+
+/// Résultat d'un scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Scanned {
+    /// Un paquet a été ajouté.
+    Added(ScanAdded),
+    /// Code inconnu du foyer : fiche à valider.
+    Unknown(ScanUnknown),
+}
+
+/// Un paquet ajouté ; `POST /api/scan/{undo}/undo` l'annule pendant `seconds` secondes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanAdded {
+    /// Identifiant du scan, pour l'annuler.
+    pub undo: i64,
+    /// Délai d'annulation accepté par le serveur.
+    pub seconds: u32,
+    /// Produit réapprovisionné.
+    pub product: ProductId,
+    /// Nom du produit.
+    pub name: String,
+    /// Quantité réellement ajoutée, formatée.
+    pub added: String,
+}
+
+/// Code inconnu du foyer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanUnknown {
+    /// Code normalisé.
+    pub code: String,
+    /// Ce qu'Open Food Facts a répondu.
+    pub lookup: LookupOutcome,
+    /// Pré-remplissage, seulement si le code est connu d'Open Food Facts.
+    pub suggestion: Option<ScanSuggestion>,
+}
+
+/// Réponse d'Open Food Facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookupOutcome {
+    /// Code connu.
+    Found,
+    /// Code inconnu du site.
+    NotFound,
+    /// Pas de réponse (désactivé, plafond, panne).
+    Unavailable,
+}
+
+/// Fiche produit pré-remplie.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanSuggestion {
+    /// Nom proposé.
+    pub name: String,
+    /// Marques.
+    pub brands: Option<String>,
+    /// Unité lue dans la contenance.
+    pub unit: Option<Unit>,
+    /// Conditionnement, relu tel quel par `POST /api/products`.
+    pub pack: Option<String>,
+    /// Rayon proposé.
+    pub aisle: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -68,8 +68,6 @@ pub struct AppState {
     /// Synchro des recettes officielles Monsieur Cuisine : une à la fois, son avancement.
     pub(crate) sync: sync::Sync,
     /// Client Open Food Facts (une requête à la fois, plafonné).
-    // Lu par la route de scan (tâche suivante).
-    #[allow(dead_code)]
     pub(crate) off: off::Off,
 }
 

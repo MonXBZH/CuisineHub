@@ -3,9 +3,6 @@
 //! Le site tolère peu de requêtes par adresse : une seule à la fois, au plus [`RATE_MAX`] par
 //! minute, et au-delà on répond « indisponible » tout de suite plutôt que de risquer un bannissement.
 
-// Branché par la route de scan (tâche suivante) : d'ici là, rien ne l'appelle.
-#![allow(dead_code)]
-
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::Arc;
