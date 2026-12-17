@@ -385,7 +385,9 @@ fn ManualEntry(scanner: Scanner) -> impl IntoView {
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let code = scanner.typed.get_untracked().trim().to_owned();
-        if !code.is_empty() && !scanner.sending.get_untracked() {
+        // Une fiche ouverte ne se remplace pas : « Ignorer » ou « Créer » d'abord.
+        let sheet_open = scanner.unknown.with_untracked(Option::is_some);
+        if !code.is_empty() && !scanner.sending.get_untracked() && !sheet_open {
             scanner.send(&code, true);
         }
     };
@@ -399,7 +401,7 @@ fn ManualEntry(scanner: Scanner) -> impl IntoView {
                 required
                 bind:value=scanner.typed
             />
-            <button class="btn primary" type="submit" disabled=move || scanner.sending.get()>
+            <button class="btn primary" type="submit" disabled=move || scanner.sending.get() || scanner.unknown.with(Option::is_some)>
                 "Envoyer"
             </button>
         </form>

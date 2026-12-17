@@ -71,6 +71,19 @@ pub fn lookup_message(outcome: LookupOutcome) -> Option<&'static str> {
     }
 }
 
+/// Paquet à proposer pour l'unité choisie : celui d'Open Food Facts seulement dans son unité
+/// (« 500 » g n'a pas de sens en pièces) ; sinon rien, le serveur applique son défaut.
+pub fn pack_for(
+    suggested_unit: Option<&str>,
+    suggested_pack: Option<&str>,
+    chosen_unit: &str,
+) -> Option<String> {
+    (suggested_unit == Some(chosen_unit))
+        .then_some(suggested_pack)
+        .flatten()
+        .map(str::to_owned)
+}
+
 /// Vrai si un scan fait à `scanned_at_ms` peut encore être annulé à `now_ms` (délai du serveur).
 pub fn can_undo(scanned_at_ms: f64, now_ms: f64, seconds: u32) -> bool {
     seconds > 0 && (0.0..=f64::from(seconds) * 1_000.0).contains(&(now_ms - scanned_at_ms))
@@ -197,6 +210,18 @@ mod tests {
     fn bad_check_digit_is_ignored() {
         assert_eq!(code_from_detection("3017620422004", "ean_13"), None);
         assert_eq!(code_from_detection("01234566", "upc_e"), None);
+    }
+
+    #[test]
+    fn pack_is_kept_only_in_the_suggested_unit() {
+        assert_eq!(
+            pack_for(Some("g"), Some("500"), "g").as_deref(),
+            Some("500")
+        );
+        assert_eq!(pack_for(Some("g"), Some("500"), "pc"), None);
+        assert_eq!(pack_for(None, Some("500"), "g"), None);
+        assert_eq!(pack_for(Some("g"), None, "g"), None);
+        assert_eq!(pack_for(None, None, "g"), None);
     }
 
     #[test]

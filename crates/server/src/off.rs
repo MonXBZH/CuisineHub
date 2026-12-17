@@ -148,7 +148,7 @@ fn fetch(agent: &ureq::Agent, url: &str) -> Option<(u16, String)> {
     Some((status, String::from_utf8(body).ok()?))
 }
 
-/// Lit la réponse du site : inconnu (404 ou `status` 0), trouvé (`status` 1 et un nom), ou `None`.
+/// Lit la réponse du site : inconnu (404 ou `status` 0), trouvé (`status` 1, nom éventuellement absent), ou `None`.
 fn parse_answer(status: u16, body: &str) -> Option<Cached> {
     let unknown = Cached {
         found: false,
@@ -171,9 +171,7 @@ fn parse_answer(status: u16, body: &str) -> Option<Cached> {
             let text = |key: &str, max: usize| clean(product.get(key)?.as_str()?, max);
             Some(Cached {
                 found: true,
-                name: Some(
-                    text("product_name_fr", NAME_MAX).or_else(|| text("product_name", NAME_MAX))?,
-                ),
+                name: text("product_name_fr", NAME_MAX).or_else(|| text("product_name", NAME_MAX)),
                 brands: text("brands", BRANDS_MAX),
                 quantity: text("quantity", QUANTITY_MAX),
                 categories: tags(product.get("categories_tags")),
@@ -259,12 +257,22 @@ mod tests {
     }
 
     #[test]
+    fn parse_found_without_usable_name_is_cached_nameless() {
+        for body in [
+            r#"{"status":1,"product":{"quantity":"400 g"}}"#,
+            r#"{"status":1,"product":{"product_name":" \u0007 ","quantity":"400 g"}}"#,
+        ] {
+            let got = parse_answer(200, body).expect("trouvé");
+            assert!(got.found && got.name.is_none());
+            assert_eq!(got.quantity.as_deref(), Some("400 g"));
+        }
+    }
+
+    #[test]
     fn parse_garbage_is_none() {
         for (status, body) in [
             (200, "pas du json"),
             (200, "{}"),
-            (200, r#"{"status":1,"product":{}}"#),
-            (200, r#"{"status":1,"product":{"product_name":" \u0007 "}}"#),
             (200, r#"{"status":2}"#),
             (500, r#"{"status":1}"#),
             (302, ""),

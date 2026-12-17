@@ -5,7 +5,7 @@ use cuisine_api::{NewProduct, ProductView, ScanLink, ScanUnknown, Scanned, Topic
 use leptos::prelude::*;
 
 use super::Scanner;
-use super::logic::lookup_message;
+use super::logic::{lookup_message, pack_for};
 use crate::api::{self, Failure};
 use crate::stock::{Suggestions, UnitAisle, find_product, new_product};
 
@@ -33,6 +33,25 @@ async fn create_and_link(new: NewProduct, code: String) -> Result<Scanned, Failu
     api::post("/scan/link".to_owned(), link).await
 }
 
+/// Champ « Paquet » : celui d'Open Food Facts dans son unité, vidé dès que l'unité change.
+fn pack_field(
+    suggested_unit: Option<&'static str>,
+    suggested_pack: Option<String>,
+    unit: RwSignal<String>,
+) -> RwSignal<String> {
+    let proposed = move |chosen: &str| {
+        pack_for(suggested_unit, suggested_pack.as_deref(), chosen).unwrap_or_default()
+    };
+    let pack = RwSignal::new(proposed(&unit.get_untracked()));
+    Effect::new(move |previous: Option<()>| {
+        let chosen = unit.get();
+        if previous.is_some() {
+            pack.set(proposed(&chosen));
+        }
+    });
+    pack
+}
+
 /// Fiche d'un code inconnu : trois choix, la fiche reste ouverte tant que le serveur refuse.
 #[component]
 pub(super) fn UnknownSheet(scanner: Scanner, sheet: ScanUnknown) -> impl IntoView {
@@ -46,7 +65,11 @@ pub(super) fn UnknownSheet(scanner: Scanner, sheet: ScanUnknown) -> impl IntoVie
         .is_none()
         .then(|| lookup_message(lookup).unwrap_or("Produit inconnu d'Open Food Facts"));
     let brands = suggestion.as_ref().and_then(|s| s.brands.clone());
-    let pack = suggestion.as_ref().and_then(|s| s.pack.clone());
+    let suggested_pack = suggestion.as_ref().and_then(|s| s.pack.clone());
+    let suggested_unit = suggestion
+        .as_ref()
+        .and_then(|s| s.unit)
+        .map(|unit| unit_value(Some(unit)));
     let from_off = suggestion.is_some();
     let name = RwSignal::new(
         suggestion
@@ -54,6 +77,7 @@ pub(super) fn UnknownSheet(scanner: Scanner, sheet: ScanUnknown) -> impl IntoVie
             .map_or_else(String::new, |s| s.name.clone()),
     );
     let unit = RwSignal::new(unit_value(suggestion.as_ref().and_then(|s| s.unit)).to_owned());
+    let pack = pack_field(suggested_unit, suggested_pack, unit);
     let aisle = RwSignal::new(suggestion.map_or_else(|| DEFAULT_AISLE.to_owned(), |s| s.aisle));
     let linking = RwSignal::new(false);
     let busy = RwSignal::new(false);
@@ -66,8 +90,9 @@ pub(super) fn UnknownSheet(scanner: Scanner, sheet: ScanUnknown) -> impl IntoVie
             if busy.get_untracked() {
                 return;
             }
+            let typed_pack = pack.get_untracked().trim().to_owned();
             let new = NewProduct {
-                pack: pack.clone(),
+                pack: (!typed_pack.is_empty()).then_some(typed_pack),
                 ..new_product(
                     &name.get_untracked(),
                     &unit.get_untracked(),
@@ -91,6 +116,13 @@ pub(super) fn UnknownSheet(scanner: Scanner, sheet: ScanUnknown) -> impl IntoVie
             <form class="fields" on:submit=create.clone()>
                 <input aria-label="Nom du produit" required autocomplete="off" bind:value=name />
                 <UnitAisle unit aisle />
+                <input
+                    aria-label="Paquet"
+                    placeholder="Paquet"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    bind:value=pack
+                />
                 <button class="btn primary" type="submit" disabled=move || busy.get()>
                     "Créer"
                 </button>

@@ -30,7 +30,10 @@ enum Known {
 }
 
 fn parse(code: &str) -> Result<Barcode, ApiError> {
-    Barcode::parse(code).map_err(|_| ApiError::Invalid(INVALID_CODE.to_owned()))
+    // Saisie à la main : un UPC-E (8 chiffres) se développe en 13.
+    Barcode::parse(code)
+        .or_else(|err| Barcode::from_upc_e(code).map_err(|_| err))
+        .map_err(|_| ApiError::Invalid(INVALID_CODE.to_owned()))
 }
 
 /// Ajoute un paquet de `product` et décrit le résultat.

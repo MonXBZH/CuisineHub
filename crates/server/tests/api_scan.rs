@@ -230,6 +230,19 @@ async fn scan_upc_a_finds_product_linked_by_ean13() {
 }
 
 #[tokio::test]
+async fn scan_typed_upc_e_is_expanded() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+
+    // « 01234565 » est aussi un EAN-8 valide : sans format, le repli ne vaut que pour un contrôle
+    // faux en EAN-8.
+    let (status, body) = scan(&hub, &cookie, "00000019").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["code"], "0000100000009");
+}
+
+#[tokio::test]
 async fn scan_invalid_code_is_422_without_echo() {
     let hub = hub();
     let cookie = log_in(&hub, VISITOR).await;
