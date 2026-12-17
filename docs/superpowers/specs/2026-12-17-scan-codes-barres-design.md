@@ -49,7 +49,7 @@ dans le Stock).
   lecteur, ouvre directement la saisie manuelle.
 - Client HTTP sortant : `ureq` déjà utilisé par `crates/server/src/sync.rs` (délais, agent dédié) — réutiliser
   ce motif, pas de nouvelle dépendance HTTP.
-- Base : schéma actuel v3 (`MIGRATIONS` dans crates/server/src/schema.rs) ; ce travail ajoute la migration v4.
+- Base : schéma actuel v4 depuis l'import Lidl (`MIGRATIONS` dans crates/server/src/schema.rs) ; ce travail ajoute la migration v5.
 
 ## 4. Approches envisagées
 
@@ -116,13 +116,19 @@ Bouton **« Scanner »** dans l'onglet Stock (à côté de « + Ajouter »).
 6. **Open Food Facts** :
    - appelé **par le serveur** uniquement, pour un code **absent** de la correspondance ;
    - `GET https://world.openfoodfacts.org/api/v2/product/{code}.json?fields=product_name,product_name_fr,brands,quantity,categories_tags`
-     (forme exacte et conditions d'usage à revérifier au moment du plan) ;
-   - en-tête `User-Agent: CuisineHub/<version> (usage personnel)` — aucune adresse e-mail ni donnée du foyer ;
+     (vérifié le 17/12 : v2 toujours servie, v3 recommandée pour les nouveaux projets ; produit absent = 404 ou
+     `status` 0) ;
+   - en-tête `User-Agent: CuisineHub/<version> (https://github.com/MonXBZH/CuisineHub)` — OFF demande un
+     contact : l'adresse du dépôt public, jamais d'adresse e-mail ni de donnée du foyer ;
    - délai court (≈ 4 s) ; échec ou délai → fiche vide, jamais d'erreur bloquante ;
    - réponse validée comme une saisie (longueurs, caractères de contrôle) puis mise en **cache** : 30 jours pour
      un produit trouvé, 1 jour pour « inconnu », rien pour une panne ;
    - au plus une requête à la fois vers Open Food Facts, très en dessous de leur limite : une deuxième
-     recherche **attend son tour** (verrou asynchrone), puis fait sa propre requête avec le même délai.
+     recherche **attend son tour** (verrou asynchrone, 4 s au plus), puis fait sa propre requête avec le même délai ;
+   - OFF limite la lecture à 15 produits par minute et par IP (bannissement au-delà) : le serveur s'arrête à
+     **10 par minute** ; au-delà, réponse « inconnu » sans suggestion, sans appel ;
+   - `CUISINEHUB_OFF_URL` : adresse du service (défaut `https://world.openfoodfacts.org`), vide = recherche
+     désactivée ; sert aussi aux tests (faux serveur local).
 7. **Rayon proposé** : correspondance simple catégories OFF → rayons du hub (ex. `en:dairies` → Crèmerie,
    `en:beverages` → Boissons, `en:frozen-foods` → Surgelés…), première correspondance gagnante, sinon « Autre ».
    Logique pure dans `cuisine-core`, testée.
@@ -147,7 +153,7 @@ Bouton **« Scanner »** dans l'onglet Stock (à côté de « + Ajouter »).
 
 ## 7. Côté serveur (proposition, le plan détaille)
 
-- **Migration v4** : table des codes (code → produit, cascade à la suppression du produit), cache Open Food
+- **Migration v5** (la v4 est prise par l'import des recettes Lidl) : table des codes (code → produit, cascade à la suppression du produit), cache Open Food
   Facts (code, trouvé ou non, nom, marques, contenance, catégories, date), événements de scan (produit, quantité
   ajoutée, date, annulé).
 - **Routes** (sous session, JSON, `deny_unknown_fields`) :
