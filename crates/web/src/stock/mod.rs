@@ -1,5 +1,5 @@
 //! Onglet Stock : rayons, recherche, cartes rapides, ajout, −/+, correction, péremption, fiche
-//! « Produit ».
+//! « Produit », scanner.
 //! L'écran envoie les actions et relit ce que le serveur renvoie : rien n'est compté ici.
 
 mod add;
@@ -12,6 +12,7 @@ mod search;
 use leptos::prelude::*;
 
 use crate::data::Data;
+use crate::scan::ScanPanel;
 use add::AddForm;
 use cards::{AllCards, CardsUi, RecentCards};
 use lines::StockList;
@@ -25,6 +26,7 @@ pub(crate) use search::find_product;
 pub fn StockTab(data: Data) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let adding = RwSignal::new(false);
+    let scanning = RwSignal::new(false);
     let cards = CardsUi::default();
     view! {
         <div class="toolbar">
@@ -45,7 +47,16 @@ pub fn StockTab(data: Data) -> impl IntoView {
             >
                 "+ Ajouter"
             </button>
+            <button
+                class="btn"
+                type="button"
+                aria-expanded=move || scanning.get().to_string()
+                on:click=move |_| scanning.update(|open| *open = !*open)
+            >
+                "Scanner"
+            </button>
         </div>
+        {move || scanning.get().then(|| view! { <ScanPanel data open=scanning /> })}
         {move || adding.get().then(|| view! { <AddForm data cards open=adding /> })}
         <AllCards data ui=cards />
         <RecentCards data ui=cards />

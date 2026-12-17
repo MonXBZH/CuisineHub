@@ -16,6 +16,7 @@ mod data;
 mod events;
 mod news;
 mod recipes;
+mod scan;
 mod shopping;
 mod stock;
 
