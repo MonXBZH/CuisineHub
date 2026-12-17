@@ -47,7 +47,7 @@ struct Inner {
     base: String,
     agent: ureq::Agent,
     /// Instants des requêtes récentes ; son verrou, gardé pendant l'appel, sérialise les requêtes.
-    recent: Mutex<VecDeque<Instant>>,
+    recent: Arc<Mutex<VecDeque<Instant>>>,
 }
 
 /// Client Open Food Facts (`None` : désactivé).
@@ -60,7 +60,7 @@ impl Off {
             Arc::new(Inner {
                 base,
                 agent: agent(),
-                recent: Mutex::new(VecDeque::new()),
+                recent: Arc::new(Mutex::new(VecDeque::new())),
             })
         }))
     }
@@ -69,7 +69,9 @@ impl Off {
         let Some(inner) = &self.0 else {
             return Lookup::Unavailable;
         };
-        let Ok(mut recent) = tokio::time::timeout(TURN_WAIT, inner.recent.lock()).await else {
+        let Ok(mut recent) =
+            tokio::time::timeout(TURN_WAIT, Arc::clone(&inner.recent).lock_owned()).await
+        else {
             tracing::warn!(code = code.as_str(), "Open Food Facts : tour non obtenu");
             return Lookup::Unavailable;
         };
@@ -91,8 +93,14 @@ impl Off {
             code.as_str()
         );
         let agent = inner.agent.clone();
-        // Le verrou reste tenu jusqu'à la réponse : une requête à la fois.
-        let fetched = tokio::task::spawn_blocking(move || fetch(&agent, &url)).await;
+        // Le verrou part avec l'appel bloquant : il n'est rendu qu'à la fin de la requête, même si
+        // l'appelant abandonne l'attente (client parti, délai du serveur).
+        let fetched = tokio::task::spawn_blocking(move || {
+            let result = fetch(&agent, &url);
+            drop(recent);
+            result
+        })
+        .await;
         let answer = fetched
             .ok()
             .flatten()
@@ -449,5 +457,48 @@ mod tests {
         assert!(matches!(a, Lookup::Answer(_)) && matches!(b, Lookup::Answer(_)));
         assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
         assert_eq!(fake.overlaps.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn abandoned_lookup_still_holds_its_turn() {
+        let (base, fake) = serve(Fake {
+            delay_ms: 300,
+            ..found_fake()
+        })
+        .await;
+        let off = Off::new(Some(base));
+        let code = code();
+        let abandoned = tokio::time::timeout(Duration::from_millis(50), off.lookup(&code)).await;
+        assert!(abandoned.is_err(), "le premier appel devait être abandonné");
+        assert!(matches!(off.lookup(&code).await, Lookup::Answer(_)));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(fake.overlaps.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn redirect_is_never_followed() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        let app = Router::new()
+            .route(
+                "/target",
+                get(move || async move {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    FOUND
+                }),
+            )
+            .fallback(get(|| async {
+                (StatusCode::FOUND, [("location", "/target")], "")
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port");
+        let base = format!("http://{}", listener.local_addr().expect("adresse"));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        assert!(matches!(
+            Off::new(Some(base)).lookup(&code()).await,
+            Lookup::Unavailable
+        ));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 }
