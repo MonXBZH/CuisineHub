@@ -29,7 +29,7 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 | `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `127.0.0.1` (fermé : à ouvrir sur l'IP interne que NPM Plus joint) |
 | `CUISINEHUB_PORT` | port publié sur l'hôte (le conteneur garde 8080) | `8080` |
 | `CUISINEHUB_TZ` | fuseau du foyer, nom IANA : définit « aujourd'hui » et la date de péremption ; un nom inconnu empêche le démarrage | `Europe/Paris` |
-| `CUISINEHUB_OFF_URL` | adresse d'Open Food Facts pour les produits scannés inconnus ; doit commencer par `http://` ou `https://` ; **vide = recherches désactivées** (exception à la règle ci-dessous) | absente : `https://world.openfoodfacts.org` |
+| `CUISINEHUB_OFF_URL` | adresse d'Open Food Facts pour les produits scannés inconnus ; doit commencer par `http://` ou `https://`, sinon le serveur refuse de démarrer ; **vide = recherches désactivées** (exception à la règle ci-dessous) | absente : `https://world.openfoodfacts.org` |
 | `CUISINEHUB_WEB_DIR` | dossier des fichiers de l'écran construits par `trunk` ; l'image les contient déjà, à ne poser que pour un écran construit à part ; sans `index.html`, avertissement et page « Connecté » minimale ; refusé s'il contient la base | `/app/web` s'il existe |
 | `TZ` | fuseau du conteneur | `Europe/Paris` |
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) ; même à `error` ou `off`, le mot de passe généré au premier lancement est écrit sur la sortie d'erreur | `info` |
