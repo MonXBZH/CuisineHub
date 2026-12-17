@@ -124,7 +124,7 @@ impl Scanner {
             match opened {
                 Ok(stream) => {
                     if let Some(video) = self.video.get_untracked() {
-                        video.set_src_object(Some(&stream));
+                        camera::show(&video, &stream);
                     }
                     self.stream.set_value(Some(stream));
                 }
@@ -151,7 +151,14 @@ impl Scanner {
         let Some(video) = self.video.get_untracked() else {
             return;
         };
-        if self.stream.with_value(Option::is_none) || video.ready_state() < HAVE_CURRENT_DATA {
+        let Some(stream) = self.stream.get_value() else {
+            return;
+        };
+        if video.src_object().is_none() {
+            // Flux arrivé avant la vidéo : il est branché ici.
+            camera::show(&video, &stream);
+        }
+        if video.ready_state() < HAVE_CURRENT_DATA {
             return;
         }
         let Some(detector) = self.detector.get_value() else {
@@ -163,15 +170,16 @@ impl Scanner {
             if self.detecting.try_set_value(false).is_some() {
                 return; // scanner fermé entre-temps
             }
-            let Some(code) = found
-                .iter()
-                .find_map(|(raw, format)| code_from_detection(raw, format))
-            else {
+            // Une saisie manuelle partie entre-temps : l'image n'est pas consommée.
+            if self.sending.get_untracked() {
                 return;
-            };
+            }
+            let codes = found
+                .iter()
+                .filter_map(|(raw, format)| code_from_detection(raw, format))
+                .collect();
             let now = js_sys::Date::now();
-            let fresh = self.repeat.try_update_value(|r| r.accept(&code, now));
-            if fresh == Some(true) && !self.sending.get_untracked() {
+            if let Some(Some(code)) = self.repeat.try_update_value(|r| r.first_new(codes, now)) {
                 self.send(code, false);
             }
         });

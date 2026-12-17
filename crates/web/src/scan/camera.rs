@@ -66,6 +66,14 @@ pub async fn open() -> Result<MediaStream, JsValue> {
     JsFuture::from(promise).await?.dyn_into()
 }
 
+/// Branche le flux sur la vidéo et la lance (muette : la lecture automatique est permise).
+pub fn show(video: &HtmlVideoElement, stream: &MediaStream) {
+    video.set_muted(true);
+    video.set_src_object(Some(stream));
+    // La promesse de `play` est ignorée : un refus laisse l'image noire, sans plus.
+    let _ = video.play();
+}
+
 /// Arrête toutes les pistes : la caméra s'éteint.
 pub fn stop(stream: &MediaStream) {
     for track in stream.get_tracks().iter() {

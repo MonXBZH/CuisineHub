@@ -16,22 +16,36 @@ pub fn code_from_detection(raw: &str, format: &str) -> Option<String> {
     code.ok().map(|code| code.as_str().to_owned())
 }
 
-/// Anti-doublon : dernière lecture et son heure (ms).
+/// Anti-doublon : chaque code vu depuis moins de 3 s, avec l'heure (ms) de sa dernière lecture.
+/// Une horloge par code : deux codes dans l'image ne s'ajoutent pas à tour de rôle.
 #[derive(Debug, Default)]
 pub struct Repeat {
-    last: Option<(String, f64)>,
+    seen: Vec<(String, f64)>,
 }
 
 impl Repeat {
-    /// Vrai si la lecture compte : autre code, ou même code absent depuis 3 s au moins. Chaque
-    /// lecture remet l'horloge à l'heure, si bien qu'un code tenu longtemps ne compte qu'une fois.
+    /// Vrai si la lecture compte : code absent depuis 3 s au moins. Chaque lecture remet
+    /// l'horloge du code à l'heure, si bien qu'un code tenu longtemps ne compte qu'une fois.
     pub fn accept(&mut self, code: &str, now_ms: f64) -> bool {
-        let repeated = self
-            .last
-            .as_ref()
-            .is_some_and(|(last, at)| last == code && now_ms - at < REPEAT_MS);
-        self.last = Some((code.to_owned(), now_ms));
-        !repeated
+        self.seen.retain(|(_, at)| now_ms - at < REPEAT_MS);
+        if let Some((_, at)) = self.seen.iter_mut().find(|(seen, _)| seen == code) {
+            *at = now_ms;
+            return false;
+        }
+        self.seen.push((code.to_owned(), now_ms));
+        true
+    }
+
+    /// Lectures d'une image : toutes remettent leur horloge à l'heure ; le premier code qui
+    /// compte est rendu (un seul envoi par image).
+    pub fn first_new(&mut self, codes: Vec<String>, now_ms: f64) -> Option<String> {
+        let mut first = None;
+        for code in codes {
+            if self.accept(&code, now_ms) && first.is_none() {
+                first = Some(code);
+            }
+        }
+        first
     }
 }
 
@@ -45,6 +59,7 @@ mod tests {
     use super::*;
 
     const MILK: &str = "3017620422003";
+    const BUTTER: &str = "96385074";
 
     #[test]
     fn repeat_same_code_held_10_s_counts_once() {
@@ -67,9 +82,33 @@ mod tests {
     fn repeat_other_code_is_accepted_at_once() {
         let mut repeat = Repeat::default();
         assert!(repeat.accept(MILK, 0.0));
-        assert!(repeat.accept("96385074", 200.0));
-        // Le lait revient : la dernière lecture était un autre code.
-        assert!(repeat.accept(MILK, 400.0));
+        assert!(repeat.accept(BUTTER, 200.0));
+        // Le lait revient vite : chaque code garde sa propre horloge.
+        assert!(!repeat.accept(MILK, 400.0));
+        assert!(repeat.accept(MILK, 3_400.0));
+    }
+
+    #[test]
+    fn repeat_two_codes_alternating_count_once_each() {
+        let mut repeat = Repeat::default();
+        let mut accepted = Vec::new();
+        for tick in 0..50_u32 {
+            let code = if tick % 2 == 0 { MILK } else { BUTTER };
+            if repeat.accept(code, f64::from(tick) * 200.0) {
+                accepted.push(code);
+            }
+        }
+        assert_eq!(accepted, [MILK, BUTTER]);
+    }
+
+    #[test]
+    fn a_frame_refreshes_every_code_and_sends_the_first_new_one() {
+        let mut repeat = Repeat::default();
+        let frame = || vec![MILK.to_owned(), BUTTER.to_owned()];
+        assert_eq!(repeat.first_new(frame(), 0.0).as_deref(), Some(MILK));
+        // Le beurre a été vu dans la même image : il ne compte pas au tour suivant.
+        assert_eq!(repeat.first_new(frame(), 200.0), None);
+        assert_eq!(repeat.first_new(vec![BUTTER.to_owned()], 400.0), None);
     }
 
     #[test]
