@@ -29,12 +29,18 @@ curl http://<CUISINEHUB_BIND>:<CUISINEHUB_PORT>/health   # {"status":"ok","datab
 | `CUISINEHUB_BIND` | adresse publiée sur l'hôte : l'adresse interne que NPM Plus joint | `127.0.0.1` (fermé : à ouvrir sur l'IP interne que NPM Plus joint) |
 | `CUISINEHUB_PORT` | port publié sur l'hôte (le conteneur garde 8080) | `8080` |
 | `CUISINEHUB_TZ` | fuseau du foyer, nom IANA : définit « aujourd'hui » et la date de péremption ; un nom inconnu empêche le démarrage | `Europe/Paris` |
+| `CUISINEHUB_OFF_URL` | adresse d'Open Food Facts pour les produits scannés inconnus ; doit commencer par `http://` ou `https://`, sinon le serveur refuse de démarrer ; **vide = recherches désactivées** (exception à la règle ci-dessous) | absente : `https://world.openfoodfacts.org` |
 | `CUISINEHUB_WEB_DIR` | dossier des fichiers de l'écran construits par `trunk` ; l'image les contient déjà, à ne poser que pour un écran construit à part ; sans `index.html`, avertissement et page « Connecté » minimale ; refusé s'il contient la base | `/app/web` s'il existe |
 | `TZ` | fuseau du conteneur | `Europe/Paris` |
 | `RUST_LOG` | niveau des journaux (`info`, `debug`…) ; même à `error` ou `off`, le mot de passe généré au premier lancement est écrit sur la sortie d'erreur | `info` |
 | `CUISINEHUB_VERSION` | build local : version affichée (`git describe --tags`) | vide → `dev` |
 
-Une variable vide compte comme absente. Sans mot de passe fourni, le serveur en génère un au premier lancement (§3).
+Une variable vide compte comme absente, sauf `CUISINEHUB_OFF_URL`. Sans mot de passe fourni, le serveur en génère un au premier lancement (§3).
+
+**Scan des codes-barres.** Pour un code inconnu, le serveur demande à Open Food Facts le nom, la marque et la contenance. Seul le numéro
+du code part, sans e-mail ni donnée du foyer. Les réponses sont gardées 30 jours (produit trouvé) ou 1 jour (inconnu), avec au plus
+10 recherches par minute. `CUISINEHUB_OFF_URL=` (vide) coupe ces recherches : la fiche reste à remplir à la main. La caméra du
+navigateur n'est accordée qu'en HTTPS (ou sur `localhost`) : derrière NPM Plus, le certificat est donc indispensable au scan.
 
 **Un port publié par Docker contourne le pare-feu de l'hôte** (ufw, firewalld) : Docker écrit ses propres règles
 iptables. Avec `0.0.0.0`, toute machine qui joint l'hôte sur le port 8080 atteint CuisineHub sans passer par NPM Plus.

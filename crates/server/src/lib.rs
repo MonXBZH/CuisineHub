@@ -11,6 +11,7 @@ mod db;
 mod health;
 mod household;
 mod listen;
+mod off;
 mod schema;
 pub mod store;
 mod sync;
@@ -66,6 +67,8 @@ pub struct AppState {
     pub(crate) events: api::Events,
     /// Synchro des recettes officielles Monsieur Cuisine : une à la fois, son avancement.
     pub(crate) sync: sync::Sync,
+    /// Client Open Food Facts (une requête à la fois, plafonné).
+    pub(crate) off: off::Off,
 }
 
 impl FromRef<AppState> for Database {
@@ -124,5 +127,6 @@ pub(crate) fn state(db: Database, config: &Config, stop: watch::Receiver<bool>) 
         household: config.household.clone(),
         sync: sync::Sync::new(stop.clone()),
         events: api::Events::new(stop),
+        off: off::Off::new(config.off_url.clone()),
     }
 }

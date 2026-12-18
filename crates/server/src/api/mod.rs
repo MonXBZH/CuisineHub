@@ -1,4 +1,4 @@
-//! API JSON `/api/…` de l'écran : produits, stock, cartes rapides, recettes, courses, import des
+//! API JSON `/api/…` de l'écran : produits, stock, cartes rapides, recettes, courses, scan des codes-barres, import des
 //! recettes officielles Monsieur Cuisine et temps réel.
 //!
 //! Montée derrière `require_session` (401 sans session, contrôle `Origin` des méthodes non
@@ -11,6 +11,7 @@ mod events;
 mod lidl;
 mod products;
 mod recipes;
+mod scan;
 mod shopping;
 mod stock;
 
@@ -69,6 +70,9 @@ pub(crate) fn routes() -> Router<AppState> {
             "/lidl/sync",
             get(lidl::progress).post(lidl::start).delete(lidl::stop),
         )
+        .route("/scan", post(scan::scan))
+        .route("/scan/link", post(scan::link))
+        .route("/scan/{undo}/undo", post(scan::undo))
         .route("/events", get(events::stream))
         // Sans repli propre, une adresse inconnue tomberait sur les fichiers de l'écran.
         .fallback(|| async { ApiError::NotFound })

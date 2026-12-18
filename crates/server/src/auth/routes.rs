@@ -114,7 +114,7 @@ pub(crate) async fn security_headers(mut response: Response) -> Response {
     );
     h.insert(
         "permissions-policy",
-        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+        HeaderValue::from_static("camera=(self), microphone=(), geolocation=()"),
     );
     h.insert(
         "cross-origin-opener-policy",

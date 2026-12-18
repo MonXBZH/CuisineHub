@@ -28,6 +28,8 @@ pub fn config() -> &'static Config {
             "CUISINEHUB_USER" => Some(USER.to_owned()),
             "CUISINEHUB_PASSWORD" => Some(PASSWORD.to_owned()),
             "CUISINEHUB_TRUSTED_PROXY" => Some("10.0.0.0/24".to_owned()),
+            // Jamais d'appel à Internet depuis les tests.
+            "CUISINEHUB_OFF_URL" => Some(String::new()),
             _ => None,
         })
         .expect("configuration de test")
@@ -45,6 +47,21 @@ pub fn hub() -> Hub {
     let db = Database::open(&dir.path().join("cuisinehub.db")).expect("base ouverte");
     Hub {
         router: app(db.clone(), config()),
+        db,
+        _dir: dir,
+    }
+}
+
+/// Comme [`hub`], avec Open Food Facts pointé sur `off_url` (faux serveur local).
+pub fn hub_with_off(off_url: &str) -> Hub {
+    let dir = tempfile::tempdir().expect("dossier temporaire");
+    let db = Database::open(&dir.path().join("cuisinehub.db")).expect("base ouverte");
+    let config = Config {
+        off_url: Some(off_url.to_owned()),
+        ..config().clone()
+    };
+    Hub {
+        router: app(db.clone(), &config),
         db,
         _dir: dir,
     }

@@ -422,7 +422,7 @@ async fn security_headers_present() {
         assert_eq!(header_of(h, "x-content-type-options"), "nosniff");
         assert_eq!(
             header_of(h, "permissions-policy"),
-            "camera=(), microphone=(), geolocation=()"
+            "camera=(self), microphone=(), geolocation=()"
         );
         assert_eq!(header_of(h, "cross-origin-opener-policy"), "same-origin");
     }

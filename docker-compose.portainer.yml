@@ -21,6 +21,8 @@ services:
       CUISINEHUB_PASSWORD_HASH: ${CUISINEHUB_PASSWORD_HASH:-}
       CUISINEHUB_PASSWORD: ${CUISINEHUB_PASSWORD:-}
       CUISINEHUB_TRUSTED_PROXY: ${CUISINEHUB_TRUSTED_PROXY:-}
+      # Open Food Facts : absente = adresse officielle ; vide = recherches coupées (« - » et non « :- » pour garder le vide).
+      CUISINEHUB_OFF_URL: ${CUISINEHUB_OFF_URL-https://world.openfoodfacts.org}
     volumes:
       - cuisinehub-data:/data
     restart: unless-stopped

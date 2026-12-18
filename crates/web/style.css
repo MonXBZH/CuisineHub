@@ -42,6 +42,13 @@ h3 { font-size: 17px; margin: 18px 0 8px; color: var(--dim); font-weight: 600; t
 .search { width: 100%; margin: 4px 0 6px; }
 .add { margin-bottom: 18px; }
 .add h3 { margin-top: 0; }
+.scan { margin-bottom: 18px; display: flex; flex-direction: column; gap: 12px; }
+.scan h3 { margin: 0; }
+.scan video { width: 100%; max-height: 50vh; object-fit: cover; border-radius: var(--r); background: #000; }
+.scan-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
+.scan-lines .undone { text-decoration: line-through; color: var(--dim); font-weight: 400; }
+.scan-sheet { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--dim); border-radius: var(--r); }
+.scan-sheet h4 { margin: 0; }
 .fields { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .fields input { flex: 1 1 220px; }
 .quick { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 18px; }

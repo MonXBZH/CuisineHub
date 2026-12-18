@@ -7,6 +7,7 @@
 //! - [`check`], [`Availability`] : ce qu'on peut cuisiner ;
 //! - [`allocate`], [`shopping`] : planning de la semaine et liste de courses ;
 //! - [`leclerc`], [`parse_ticket`], [`import_ticket`] : tickets de caisse ;
+//! - [`Barcode`], [`suggest`] : codes-barres et fiches pré-remplies par Open Food Facts ;
 //! - [`QuickCards`] : cartes d'ajout rapide ;
 //! - [`check_machine`] : règles de sécurité du robot ;
 //! - [`lidl`] : conversion des recettes officielles Monsieur Cuisine ;
@@ -24,6 +25,7 @@ mod planning;
 mod quantity;
 mod receipt;
 mod recipe;
+mod scan;
 mod shopping;
 mod stock;
 mod text;
@@ -46,6 +48,7 @@ pub use receipt::{
 pub use recipe::{
     Ingredient, Need, Provenance, Recipe, Recipes, Source, Step, TrackedAmount, Visibility,
 };
+pub use scan::{Barcode, BarcodeError, Suggestion, aisle_for, pack_from_text, suggest};
 pub use shopping::{ListEntry, NeedSource, PendingNeed, shopping_list};
 pub use stock::{Stock, StockEntry};
 pub use text::normalize;
