@@ -1,7 +1,8 @@
-//! Cartes rapides : liste, utilisation (ajout au stock), −/+ (la carte seule).
+//! Cartes rapides : liste, utilisation (ajout au stock), −/+ et suppression (la carte seule).
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::StatusCode;
 use cuisine_api::{CardView, StepRequest, StockItem, Topic};
 use cuisine_core::{CardId, Catalog, QuickCard};
 use serde::Deserialize;
@@ -76,6 +77,18 @@ pub(super) async fn step(
     })
     .await
     .map(Json)
+}
+
+/// `DELETE /api/cards/{id}` : 204 ; la carte seule, le produit et son stock restent.
+pub(super) async fn delete(
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<CardId>,
+) -> Result<StatusCode, ApiError> {
+    write(&state, &[Topic::Cards], move |tx| {
+        cards::delete(tx, &id)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 fn find<'a>(

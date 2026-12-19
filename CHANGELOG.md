@@ -11,6 +11,9 @@ mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 
 ## 0.5.1 — 2026-12-19
 
+### Ajouté
+- Une carte rapide du stock se supprime avec son bouton Supprimer, après confirmation : le produit et sa quantité en stock restent.
+
 ### Corrigé
 - Sur téléphone, la barre d'onglets du bas reste visible et les listes défilent jusqu'au dernier élément : elles passaient sous le bord de l'écran.
 - Sur un petit écran de téléphone, l'en-tête ne déborde plus sur le côté.

@@ -58,6 +58,17 @@ pub fn save(tx: &Transaction<'_>, cards: &QuickCards) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// Supprime une carte ; le produit et son stock restent.
+///
+/// # Errors
+/// [`StoreError::NotFound`] si la carte n'existe pas, [`StoreError::Db`] sinon.
+pub fn delete(tx: &Transaction<'_>, id: &CardId) -> Result<(), StoreError> {
+    match tx.execute("DELETE FROM quick_cards WHERE id = ?1", [id.as_str()])? {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
+}
+
 /// Instant relu en millisecondes Unix.
 fn instant(millis: i64, column: usize) -> rusqlite::Result<DateTime<Utc>> {
     DateTime::from_timestamp_millis(millis)

@@ -110,6 +110,7 @@ async fn every_api_route_needs_a_session() {
         ("GET", "/api/cards"),
         ("POST", "/api/cards/c-1/use"),
         ("POST", "/api/cards/c-1/step"),
+        ("DELETE", "/api/cards/c-1"),
         ("GET", "/api/events"),
     ] {
         let request = via_proxy(method, uri, VISITOR)
@@ -316,6 +317,43 @@ async fn cards_are_used_stepped_and_limited() {
     let (status, body) = call(&hub, &cookie, "POST", "/api/cards/inconnue/use", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body["error"].is_string());
+}
+
+#[tokio::test]
+async fn deleted_card_leaves_the_product_and_its_stock() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let rice = create(&hub, &cookie, "Riz", "g").await;
+    let eggs = create(&hub, &cookie, "Œufs", "pc").await;
+    add(&hub, &cookie, &rice, "500 g", "report").await;
+    add(&hub, &cookie, &eggs, "6", "report").await;
+    let stock_before = qty_text(&hub, &cookie, &rice).await;
+    let (_, cards) = call(&hub, &cookie, "GET", "/api/cards", None).await;
+    let rice_card = cards
+        .as_array()
+        .expect("cartes")
+        .iter()
+        .find(|card| card["product"] == rice.as_str())
+        .expect("carte du riz")["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let uri = format!("/api/cards/{rice_card}");
+
+    let (status, _) = call(&hub, &cookie, "DELETE", &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, cards) = call(&hub, &cookie, "GET", "/api/cards", None).await;
+    assert_eq!(cards.as_array().expect("cartes").len(), 1);
+    assert_eq!(cards[0]["product"], eggs.as_str());
+    assert_eq!(qty_text(&hub, &cookie, &rice).await, stock_before);
+    let (status, _) = call(&hub, &cookie, "DELETE", &uri, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "déjà supprimée");
+
+    // Un nouvel ajout recrée la carte, sans conflit.
+    add(&hub, &cookie, &rice, "500 g", "report").await;
+    let (_, cards) = call(&hub, &cookie, "GET", "/api/cards", None).await;
+    assert_eq!(cards.as_array().expect("cartes").len(), 2);
 }
 
 #[tokio::test]
