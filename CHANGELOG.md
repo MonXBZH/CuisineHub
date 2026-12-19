@@ -9,6 +9,12 @@ un test refuse deux fois la même version ou un ordre cassé. Les titres reconnu
 `### Modifié` et `### Corrigé`, et chaque ligne est une puce `- ` tenant sur UNE ligne, sans indentation ni
 mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 
+## 0.5.1 — 2026-12-19
+
+### Corrigé
+- Sur téléphone, la barre d'onglets du bas reste visible et les listes défilent jusqu'au dernier élément : elles passaient sous le bord de l'écran.
+- Sur un petit écran de téléphone, l'en-tête ne déborde plus sur le côté.
+
 ## 0.5.0 — 2026-12-17
 
 ### Ajouté
