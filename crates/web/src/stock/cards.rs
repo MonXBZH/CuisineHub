@@ -1,5 +1,5 @@
 //! Cartes rapides : les 6 plus récentes en tête de l'onglet, toutes sur demande avec recherche.
-//! −/+ ne changent que la carte ; seul « Ajouter » touche au stock.
+//! −/+ et « Supprimer » ne changent que la carte ; seul « Ajouter » touche au stock.
 
 use cuisine_api::{CardId, CardView, StepDirection, StepRequest, StockItem, Topic};
 use leptos::prelude::*;
@@ -103,6 +103,7 @@ fn quick_card(data: Data, ui: CardsUi, card: CardView) -> impl IntoView {
         );
     };
     let name = card.name;
+    let remove = delete_button(data, format!("/cards/{}", card.id), name.clone());
     view! {
         <div class="card qcard" class:hl=highlighted>
             <div class="t">{card.qty_text}</div>
@@ -141,6 +142,48 @@ fn quick_card(data: Data, ui: CardsUi, card: CardView) -> impl IntoView {
             >
                 "Ajouter"
             </button>
+            {remove}
         </div>
+    }
+}
+
+/// « Supprimer » (confirmé) : la carte seule, le produit et son stock restent.
+fn delete_button(data: Data, path: String, name: String) -> impl IntoView {
+    let confirm = RwSignal::new(false);
+    move || {
+        if confirm.get() {
+            let path = path.clone();
+            view! {
+                <button
+                    class="btn small danger"
+                    type="button"
+                    aria-label=format!("Confirmer la suppression de la carte {name}")
+                    on:click=move |_| data.act(api::delete(path.clone()), &[Topic::Cards])
+                >
+                    "Confirmer"
+                </button>
+                <button
+                    class="btn small"
+                    type="button"
+                    aria-label=format!("Garder la carte {name}")
+                    on:click=move |_| confirm.set(false)
+                >
+                    "Garder"
+                </button>
+            }
+            .into_any()
+        } else {
+            view! {
+                <button
+                    class="btn small"
+                    type="button"
+                    aria-label=format!("Supprimer la carte {name}")
+                    on:click=move |_| confirm.set(true)
+                >
+                    "Supprimer"
+                </button>
+            }
+            .into_any()
+        }
     }
 }

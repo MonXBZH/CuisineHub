@@ -43,6 +43,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/stock/{product}/step", post(stock::step))
         .route("/stock/{product}/expiry", put(stock::expiry))
         .route("/cards", get(cards::list))
+        .route("/cards/{id}", delete(cards::delete))
         .route("/cards/{id}/use", post(cards::use_card))
         .route("/cards/{id}/step", post(cards::step))
         .route("/recipes", get(recipes::list).post(recipes::create))
