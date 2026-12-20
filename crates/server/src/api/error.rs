@@ -80,9 +80,10 @@ impl From<AmountError> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, body) = match self {
+impl ApiError {
+    /// Statut et corps montrés au client.
+    pub(crate) fn into_parts(self) -> (StatusCode, ErrorBody) {
+        match self {
             Self::NotFound => (StatusCode::NOT_FOUND, body("Élément introuvable.")),
             Self::Conflict(body) => (StatusCode::CONFLICT, *body),
             Self::Invalid(message) => (StatusCode::UNPROCESSABLE_ENTITY, body(&message)),
@@ -92,7 +93,13 @@ impl IntoResponse for ApiError {
             ),
             Self::Rejected(status) => (status, body("Requête illisible.")),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, body(UNAVAILABLE)),
-        };
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, body) = self.into_parts();
         (status, Json(body)).into_response()
     }
 }

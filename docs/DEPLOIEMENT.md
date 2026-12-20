@@ -175,6 +175,21 @@ Ce qu'il faut savoir avant de cliquer :
 - Une recette importée **ne se modifie pas** dans le formulaire : la saisie ne sait pas dire un réglage du
   robot, et la resynchro écraserait la modification. Elle se supprime, par contre.
 
+### Envoyer des recettes depuis une IA (MCP)
+
+Mammouth, ou toute IA qui accepte un serveur MCP distant, peut ajouter des recettes au hub. Elle peut seulement
+lire la liste des produits et ajouter une recette : ni lire le stock, ni modifier, ni supprimer.
+
+1. Créer une clé : `openssl rand -hex 32`. La poser dans `CUISINEHUB_MCP_KEY` (Portainer : « Environment variables »),
+   puis redéployer. Sans elle, `/mcp` répond 404 ; trop courte, le serveur refuse de démarrer.
+2. Dans Mammouth, [Connecteurs](https://mammouth.ai/app/account/settings/connectors) → « Ajouter un connecteur » :
+   adresse `https://<ton hub>/mcp`, puis coller la clé dans « Clé API ».
+3. Régler `search_products` sur « Toujours autoriser » et `add_recipe` sur « Demander ».
+
+Le hub doit être joignable depuis Internet en HTTPS, par le proxy déclaré dans `CUISINEHUB_TRUSTED_PROXY`. La clé
+n'ouvre que `/mcp`. Si elle a fuité, en poser une autre et redéployer. Aucun blocage après des essais ratés : la
+protection est la longueur de la clé, donc la générer et ne jamais l'inventer.
+
 ## 4. NPM Plus (reverse proxy HTTPS)
 
 1. **Proxy Host** : domaine du hub, schéma `http`, hôte = `CUISINEHUB_BIND`, port = `CUISINEHUB_PORT`.

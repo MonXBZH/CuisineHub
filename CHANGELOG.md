@@ -9,6 +9,14 @@ un test refuse deux fois la même version ou un ordre cassé. Les titres reconnu
 `### Modifié` et `### Corrigé`, et chaque ligne est une puce `- ` tenant sur UNE ligne, sans indentation ni
 mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 
+## 0.6.0 — 2026-12-20
+
+### Ajouté
+- Le bouton Lancer la recette affiche d'abord les ingrédients, puis une étape à la fois, en grand.
+- À la dernière étape, le bouton J'ai cuisiné retire les ingrédients du stock, et Annuler reste possible juste après.
+- L'écran du téléphone ou de la tablette reste allumé pendant qu'on suit une recette, si le navigateur le permet.
+- Une IA comme Mammouth peut envoyer des recettes au hub, une fois une clé posée dans les réglages du serveur. Elles se modifient et se cuisinent comme les autres.
+
 ## 0.5.1 — 2026-12-19
 
 ### Ajouté
