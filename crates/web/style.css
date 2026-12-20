@@ -96,9 +96,16 @@ h3 { font-size: 17px; margin: 18px 0 8px; color: var(--dim); font-weight: 600; t
 .steps { margin: 0; padding-left: 1.6em; }
 .steps li { padding: 8px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Réglage du robot d'une étape importée, et ce qui sort de ses règles connues. */
-.steps .machine { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0 0; }
-.steps .machine .prog { font-weight: 650; font-variant-numeric: tabular-nums; }
-.steps .caution { margin: 4px 0 0; color: var(--warn); font-size: 15px; }
+.machine { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0 0; }
+.machine .prog { font-weight: 650; font-variant-numeric: tabular-nums; }
+.caution { margin: 4px 0 0; color: var(--warn); font-size: 15px; }
+.launch { width: 100%; min-height: 64px; margin: 6px 0 14px; font-size: 20px; }
+/* Pas à pas : lisible à un mètre, boutons toujours sous la main (`bottom` annule la marge de `main`). */
+main:has(.guide) .news { display: none; }
+.guide h3:focus { outline: none; }
+.guide .step { font-size: 26px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.guide .moves { position: sticky; bottom: -40px; display: flex; gap: 12px; margin-top: 24px; padding: 12px 0; background: var(--bg); }
+.guide .moves .btn { flex: 1; min-height: 64px; font-size: 20px; }
 .source { margin: -4px 0 10px; color: var(--dim); font-size: 16px; }
 .source a { color: var(--accent); }
 /* Import des recettes du site : ce qu'en dit la dernière synchro, et le bouton. */
@@ -145,6 +152,7 @@ textarea { width: 100%; min-height: 160px; padding: 12px 14px; resize: vertical;
   .recipe { grid-template-columns: 1fr auto; }
   .recipe .tag { grid-column: 1 / -1; justify-self: start; }
   .toast { bottom: 84px; }
+  .guide .moves { bottom: -30px; }
 }
 
 /* Échec du démarrage (start.js) : message lisible à la place de l'écran. */

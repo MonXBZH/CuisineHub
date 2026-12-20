@@ -8,6 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use super::Editing;
+use super::guide::Guide;
 use super::toast::show_toast;
 use crate::api;
 use crate::data::Data;
@@ -69,9 +70,22 @@ fn begin(data: Data, busy: RwSignal<bool>) -> Option<(RecipeId, u32)> {
     Some(open)
 }
 
-/// Fiche de la recette ouverte.
+/// Recette ouverte : sa fiche, ou son pas à pas une fois lancée.
 #[component]
 pub fn RecipeSheet(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoView {
+    let guided = RwSignal::new(false);
+    move || {
+        if guided.get() {
+            view! { <Guide data guided /> }.into_any()
+        } else {
+            view! { <Sheet data editing guided /> }.into_any()
+        }
+    }
+}
+
+/// Fiche de la recette ouverte.
+#[component]
+fn Sheet(data: Data, editing: RwSignal<Option<Editing>>, guided: RwSignal<bool>) -> impl IntoView {
     let title = move || {
         data.recipe
             .value
@@ -110,13 +124,29 @@ pub fn RecipeSheet(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoV
                 })
         })
     };
+    let has_steps = Memo::new(move |_| {
+        data.recipe.value.with(|recipe| {
+            recipe
+                .as_ref()
+                .is_some_and(|recipe| !recipe.steps.is_empty())
+        })
+    });
+    let launch = move || {
+        has_steps.get().then(|| {
+            view! {
+                <button class="btn primary launch" type="button" on:click=move |_| guided.set(true)>
+                    "Lancer la recette"
+                </button>
+            }
+        })
+    };
     let body = move || {
         data.recipe.value.get().map(|recipe| {
             view! {
                 <h3>"Ingrédients"</h3>
                 <ul class="ings">{recipe.ingredients.into_iter().map(ingredient).collect_view()}</ul>
                 <h3>"Étapes"</h3>
-                <ol class="steps">{recipe.steps.into_iter().map(step).collect_view()}</ol>
+                <ol class="steps">{recipe.steps.into_iter().map(|item| view! { <li>{step_body(item)}</li> }).collect_view()}</ol>
             }
         })
     };
@@ -130,6 +160,7 @@ pub fn RecipeSheet(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoV
         {meta}
         {source}
         <Stepper data />
+        {launch}
         {body}
         <div class="actions">
             <CookActions data />
@@ -192,21 +223,6 @@ fn CookActions(data: Data) -> impl IntoView {
         }
         now
     });
-    let cook = move |_| {
-        let Some((id, servings)) = begin(data, busy) else {
-            return;
-        };
-        data.act_with(
-            api::post::<Cooked>(format!("/recipes/{id}/cook"), CookRequest { servings }),
-            COOK_TOPICS,
-            move |cooked| {
-                busy.set(false);
-                if let Some(cooked) = cooked {
-                    show_toast(data, cooked);
-                }
-            },
-        );
-    };
     let shop = move |_| {
         let Some((id, servings)) = begin(data, busy) else {
             return;
@@ -228,14 +244,39 @@ fn CookActions(data: Data) -> impl IntoView {
         <button class="btn" type="button" disabled=move || busy.get() on:click=shop>
             {move || format!("Ajouter aux courses pour {}", parts_label(servings(data)))}
         </button>
-        <button class="btn primary" type="button" disabled=move || busy.get() on:click=cook>
-            {move || format!("J'ai cuisiné ({})", parts_label(servings(data)))}
-        </button>
+        <CookButton data done=|| () />
         {move || {
             added
                 .get()
                 .map(|text| view! { <p class="hint" role="status">{text}</p> })
         }}
+    }
+}
+
+/// « J'ai cuisiné (N parts) » : retire les ingrédients du stock, annulable, puis `done`.
+#[component]
+pub fn CookButton(data: Data, done: impl Fn() + Copy + 'static) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let cook = move |_| {
+        let Some((id, servings)) = begin(data, busy) else {
+            return;
+        };
+        data.act_with(
+            api::post::<Cooked>(format!("/recipes/{id}/cook"), CookRequest { servings }),
+            COOK_TOPICS,
+            move |cooked| {
+                busy.set(false);
+                if let Some(cooked) = cooked {
+                    show_toast(data, cooked);
+                    done();
+                }
+            },
+        );
+    };
+    view! {
+        <button class="btn primary" type="button" disabled=move || busy.get() on:click=cook>
+            {move || format!("J'ai cuisiné ({})", parts_label(servings(data)))}
+        </button>
     }
 }
 
@@ -325,7 +366,7 @@ fn ManageActions(data: Data, editing: RwSignal<Option<Editing>>) -> impl IntoVie
 /// Étape : la consigne, le réglage du robot et ce qu'il faut en penser. Un réglage importé
 /// d'une fiche n'a été vérifié par personne : il est marqué, et ce qui sort des règles connues
 /// de la machine est dit.
-fn step(item: StepView) -> impl IntoView {
+pub fn step_body(item: StepView) -> impl IntoView {
     let StepView {
         text,
         machine,
@@ -343,16 +384,14 @@ fn step(item: StepView) -> impl IntoView {
     let warnings =
         (!warnings.is_empty()).then(|| view! { <p class="caution">{warnings.join(" · ")}</p> });
     view! {
-        <li>
-            {(!text.is_empty()).then_some(text)}
-            {machine}
-            {warnings}
-        </li>
+        {(!text.is_empty()).then_some(text)}
+        {machine}
+        {warnings}
     }
 }
 
 /// Ligne d'ingrédient : texte, quantité, ce qui manque ou ce qu'il y a en stock.
-fn ingredient(item: IngredientView) -> impl IntoView {
+pub fn ingredient(item: IngredientView) -> impl IntoView {
     let status = match (item.missing_text, item.have_text) {
         (Some(missing), _) => Some(
             view! { <span class="tag warn">{format!("il manque {missing}")}</span> }.into_any(),

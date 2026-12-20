@@ -1,7 +1,9 @@
 //! Onglet Recettes : liste avec faisabilité, fiche pour N parts, cuisson annulable, saisie.
 //! Le serveur recalcule tout ; l'écran envoie les actions et relit.
 
+mod awake;
 mod form;
+mod guide;
 mod input;
 mod sheet;
 mod sync;
