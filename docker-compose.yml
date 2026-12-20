@@ -31,6 +31,8 @@ services:
       CUISINEHUB_TRUSTED_PROXY: ${CUISINEHUB_TRUSTED_PROXY:-}
       # Open Food Facts : absente = adresse officielle ; vide = recherches coupées (« - » et non « :- » pour garder le vide).
       CUISINEHUB_OFF_URL: ${CUISINEHUB_OFF_URL-https://world.openfoodfacts.org}
+      # Clé des IA qui envoient des recettes (MCP) ; vide = MCP fermé. Voir docs/DEPLOIEMENT.md.
+      CUISINEHUB_MCP_KEY: ${CUISINEHUB_MCP_KEY:-}
     volumes:
       - cuisinehub-data:/data
     restart: unless-stopped

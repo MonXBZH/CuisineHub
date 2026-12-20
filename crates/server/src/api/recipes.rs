@@ -228,7 +228,7 @@ pub(super) async fn undo(
 }
 
 /// Saisie lue : quantités des ingrédients suivis dans l'unité de leur produit.
-fn new_recipe(catalog: &Catalog, input: RecipeInput) -> Result<NewRecipe, ApiError> {
+pub(super) fn new_recipe(catalog: &Catalog, input: RecipeInput) -> Result<NewRecipe, ApiError> {
     checked_counts(input.ingredients.len(), input.steps.len())?;
     let ingredients = input
         .ingredients

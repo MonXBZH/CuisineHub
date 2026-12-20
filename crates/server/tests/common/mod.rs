@@ -11,6 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Request, Response, StatusCode, header};
+use cuisinehub_server::auth::Secret;
 use cuisinehub_server::{Config, Database, app};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -58,6 +59,24 @@ pub fn hub_with_off(off_url: &str) -> Hub {
     let db = Database::open(&dir.path().join("cuisinehub.db")).expect("base ouverte");
     let config = Config {
         off_url: Some(off_url.to_owned()),
+        ..config().clone()
+    };
+    Hub {
+        router: app(db.clone(), &config),
+        db,
+        _dir: dir,
+    }
+}
+
+/// Clé MCP des tests.
+pub const MCP_KEY: &str = "0123456789abcdef0123456789abcdef";
+
+/// Comme [`hub`], avec le MCP ouvert par [`MCP_KEY`].
+pub fn hub_with_mcp() -> Hub {
+    let dir = tempfile::tempdir().expect("dossier temporaire");
+    let db = Database::open(&dir.path().join("cuisinehub.db")).expect("base ouverte");
+    let config = Config {
+        mcp_key: Some(Secret::new(MCP_KEY)),
         ..config().clone()
     };
     Hub {

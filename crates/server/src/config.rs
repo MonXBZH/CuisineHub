@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::auth::{Credentials, TrustedProxy};
+use crate::auth::{Credentials, Secret, TrustedProxy};
 use crate::household::{Household, TZ_VAR};
 
 /// Adresse d'écoute (`CUISINEHUB_ADDR`).
@@ -22,6 +22,11 @@ pub const WEB_DIR_VAR: &str = "CUISINEHUB_WEB_DIR";
 /// Base de l'API Open Food Facts (`CUISINEHUB_OFF_URL`) : absente = le site public, vide = recherche désactivée.
 pub const OFF_URL_VAR: &str = "CUISINEHUB_OFF_URL";
 
+/// Clé d'accès des IA au MCP (`CUISINEHUB_MCP_KEY`) : absente ou vide = MCP fermé.
+pub const MCP_KEY_VAR: &str = "CUISINEHUB_MCP_KEY";
+
+/// Longueur minimale de la clé : elle ne doit pas pouvoir se deviner, aucun blocage ne la protège.
+const MIN_MCP_KEY_CHARS: usize = 32;
 const DEFAULT_OFF_URL: &str = "https://world.openfoodfacts.org";
 const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
 const DEFAULT_DB: &str = "/data/cuisinehub.db";
@@ -44,6 +49,8 @@ pub struct Config {
     pub household: Household,
     /// Base d'Open Food Facts (absente : recherche désactivée).
     pub off_url: Option<String>,
+    /// Clé du MCP (absente : MCP fermé).
+    pub mcp_key: Option<Secret>,
     /// Avertissements de démarrage à journaliser (ex. mot de passe en clair).
     pub warnings: Vec<String>,
 }
@@ -89,6 +96,7 @@ impl Config {
             &mut warnings,
         )?;
         let off_url = off_url_from_lookup(&lookup)?;
+        let mcp_key = mcp_key_from_lookup(&lookup)?;
         Ok(Self {
             addr,
             db_path,
@@ -97,6 +105,7 @@ impl Config {
             web_dir,
             household,
             off_url,
+            mcp_key,
             warnings,
         })
     }
@@ -138,6 +147,21 @@ fn off_url_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<Optio
         bail!("{OFF_URL_VAR} invalide : attendu une adresse en https:// ou http://");
     }
     Ok(Some(url.trim_end_matches('/').to_owned()))
+}
+
+/// Clé du MCP : vide pour le fermer, sinon assez longue et transmissible dans un en-tête HTTP.
+fn mcp_key_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Secret>> {
+    let raw = lookup(MCP_KEY_VAR).unwrap_or_default();
+    let key = raw.trim();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    if key.len() < MIN_MCP_KEY_CHARS || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        bail!(
+            "{MCP_KEY_VAR} invalide : au moins {MIN_MCP_KEY_CHARS} caractères, sans espace ni accent"
+        );
+    }
+    Ok(Some(Secret::new(key)))
 }
 
 fn db_path_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> PathBuf {
@@ -251,6 +275,25 @@ mod tests {
         assert_eq!(c.off_url.as_deref(), Some("http://127.0.0.1:9"));
         let err = config(&[(OFF_URL_VAR, "ftp://x")]).expect_err("ftp");
         assert!(err.to_string().contains(OFF_URL_VAR), "{err:#}");
+    }
+
+    #[test]
+    fn mcp_key_is_optional_long_and_never_shown() {
+        assert!(config(&[]).expect("absente").mcp_key.is_none());
+        assert!(
+            config(&[(MCP_KEY_VAR, " ")])
+                .expect("vide")
+                .mcp_key
+                .is_none()
+        );
+        let key = "k".repeat(MIN_MCP_KEY_CHARS);
+        let c = config(&[(MCP_KEY_VAR, &key)]).expect("clé");
+        assert_eq!(c.mcp_key.as_ref().map(Secret::expose), Some(key.as_str()));
+        assert!(!format!("{c:?}").contains(&key));
+        for bad in [&key[1..], &format!("{key} x"), &format!("{key}é")] {
+            let err = format!("{:#}", config(&[(MCP_KEY_VAR, bad)]).expect_err("refusée"));
+            assert!(err.contains(MCP_KEY_VAR) && !err.contains(bad), "{err}");
+        }
     }
 
     #[test]

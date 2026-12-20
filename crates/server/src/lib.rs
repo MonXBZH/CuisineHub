@@ -69,6 +69,8 @@ pub struct AppState {
     pub(crate) sync: sync::Sync,
     /// Client Open Food Facts (une requête à la fois, plafonné).
     pub(crate) off: off::Off,
+    /// Clé du MCP (absente : MCP fermé).
+    pub(crate) mcp_key: Option<auth::Secret>,
 }
 
 impl FromRef<AppState> for Database {
@@ -128,5 +130,6 @@ pub(crate) fn state(db: Database, config: &Config, stop: watch::Receiver<bool>) 
         sync: sync::Sync::new(stop.clone()),
         events: api::Events::new(stop),
         off: off::Off::new(config.off_url.clone()),
+        mcp_key: config.mcp_key.clone(),
     }
 }

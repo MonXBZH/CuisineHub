@@ -9,6 +9,7 @@ mod cards;
 mod error;
 mod events;
 mod lidl;
+mod mcp;
 mod products;
 mod recipes;
 mod scan;
@@ -19,6 +20,7 @@ use std::time::SystemTime;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::middleware::from_fn_with_state;
 use axum::routing::{delete, get, patch, post, put};
 use chrono::{DateTime, NaiveDate, Utc};
 use cuisine_api::Topic;
@@ -78,6 +80,14 @@ pub(crate) fn routes() -> Router<AppState> {
         // Sans repli propre, une adresse inconnue tomberait sur les fichiers de l'écran.
         .fallback(|| async { ApiError::NotFound })
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+}
+
+/// Route du MCP, à monter hors de la session : elle contrôle sa propre clé.
+pub(crate) fn mcp_route(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/mcp", post(mcp::message))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(from_fn_with_state(state.clone(), mcp::require_key))
 }
 
 /// Réponse 503 de l'API (`{ "error": … }`), pour une requête abandonnée.

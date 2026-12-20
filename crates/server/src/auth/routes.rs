@@ -11,7 +11,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 use tower_http::services::ServeDir;
@@ -40,7 +40,7 @@ const BAD_LOGIN: &str = "Identifiant ou mot de passe incorrect";
 pub struct AuthState {
     credentials: Credentials,
     limiter: Limiter,
-    pub(super) trusted_proxy: Option<TrustedProxy>,
+    pub(crate) trusted_proxy: Option<TrustedProxy>,
     /// Une seule vérification argon2 à la fois (mémoire et processeur bornés).
     verify_slots: Arc<Semaphore>,
 }
@@ -75,6 +75,12 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         // Feuille de la page de connexion, publique : la CSP refuse tout style en ligne.
         .route("/login.css", get(login_sheet))
+        .merge(crate::api::mcp_route(state))
+        // Une IA y cherche OAuth avant de demander une clé : 404, pas la page de connexion.
+        .route(
+            "/.well-known/{*path}",
+            any(|| async { StatusCode::NOT_FOUND }),
+        )
         .merge(protected)
 }
 

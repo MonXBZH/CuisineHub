@@ -85,7 +85,7 @@ pub struct ClientInfo {
 static WARNED_NO_FORWARDED_FOR: AtomicBool = AtomicBool::new(false);
 
 /// `true` au premier appel sur `flag`, `false` ensuite.
-pub(super) fn first_time(flag: &AtomicBool) -> bool {
+pub(crate) fn first_time(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::Relaxed)
 }
 
