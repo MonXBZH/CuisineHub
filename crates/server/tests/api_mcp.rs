@@ -226,7 +226,7 @@ async fn an_assistant_can_open_the_dialogue() {
             t["name"].as_str().expect("nom")
         })
         .collect();
-    assert_eq!(names, ["search_products", "add_recipe"]);
+    assert_eq!(names, ["search_products", "create_product", "add_recipe"]);
 }
 
 #[tokio::test]
@@ -320,4 +320,111 @@ async fn a_refused_recipe_writes_nothing_and_says_why() {
     let (failed, said) = tool(&hub, "add_recipe", again).await;
     assert!(failed && said.contains("déjà"), "{said}");
     assert_eq!(get(&hub, "/api/recipes", &cookie).await["total"], 1);
+}
+
+#[tokio::test]
+async fn an_assistant_creates_the_missing_products_of_a_recipe() {
+    let hub = hub_with_mcp();
+    let cookie = log_in(&hub, VISITOR).await;
+    let mut screen = hub
+        .send(PROXY_PEER, get_with_cookie("/api/events", &cookie))
+        .await;
+    let mascarpone = json!({ "name": "Mascarpone", "unit": "g", "aisle": "Crèmerie" });
+    let (failed, said) = tool(&hub, "create_product", mascarpone).await;
+    assert!(!failed, "{said}");
+    assert!(
+        next_change(&mut screen)
+            .await
+            .expect("événement")
+            .contains("products")
+    );
+    let made: Value = serde_json::from_str(&said).expect("JSON");
+    assert_eq!(
+        (made["name"].as_str(), made["unit"].as_str()),
+        (Some("Mascarpone"), Some("g"))
+    );
+    let id = made["id"].as_str().expect("id");
+    let products = get(&hub, "/api/products", &cookie).await;
+    assert_eq!(products[0]["id"], id);
+    assert_eq!(products[0]["aisle"], "Crèmerie");
+
+    for (product, reason) in [
+        (
+            json!({ "name": "MASCARPONE", "unit": "g", "aisle": "Crèmerie" }),
+            "déjà",
+        ),
+        (
+            json!({ "name": "Cacao", "unit": "g", "aisle": "Rayon magique" }),
+            "ayon",
+        ),
+        (
+            json!({ "name": "Cacao", "unit": "kg", "aisle": "Épicerie" }),
+            "kg",
+        ),
+        (json!({ "name": "Cacao", "aisle": "Épicerie" }), "unit"),
+    ] {
+        let (failed, said) = tool(&hub, "create_product", product).await;
+        assert!(failed);
+        assert!(said.contains(reason), "{said}");
+    }
+    assert_eq!(
+        get(&hub, "/api/products", &cookie)
+            .await
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+
+    let tiramisu = json!({
+        "title": "Tiramisu", "servings": 6, "minutes": 30,
+        "ingredients": [{ "label": "Mascarpone", "product": id, "amount": "200 g" }],
+        "steps": ["Fouetter le mascarpone."]
+    });
+    let (failed, said) = tool(&hub, "add_recipe", tiramisu).await;
+    assert!(!failed, "{said}");
+}
+
+#[tokio::test]
+async fn an_amount_without_a_product_goes_into_the_label() {
+    let hub = hub_with_mcp();
+    let cookie = log_in(&hub, VISITOR).await;
+    let rice = create_rice(&hub, &cookie).await;
+    let recipe = json!({
+        "title": "Tiramisu", "servings": 6, "minutes": 30,
+        "ingredients": [
+            { "label": "café fort", "amount": "1 tasse" },
+            { "amount": "30 biscuits cuillère" },
+            { "label": "cacao non sucré" }
+        ],
+        "steps": ["Tremper les biscuits."]
+    });
+    let (failed, said) = tool(&hub, "add_recipe", recipe).await;
+    assert!(!failed, "{said}");
+    let list = get(&hub, "/api/recipes", &cookie).await;
+    let id = list["items"][0]["id"].as_str().expect("id");
+    let recipe = get(&hub, &format!("/api/recipes/{id}"), &cookie).await;
+    let texts: Vec<_> = recipe["ingredients"]
+        .as_array()
+        .expect("ingrédients")
+        .iter()
+        .map(|i| {
+            assert!(i.get("product").is_none());
+            i["text"].as_str().expect("texte")
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "1 tasse café fort",
+            "30 biscuits cuillère",
+            "cacao non sucré"
+        ]
+    );
+
+    let product_alone = json!({
+        "title": "Riz", "servings": 2, "minutes": 20,
+        "ingredients": [{ "product": rice }], "steps": ["Cuire."]
+    });
+    let (failed, said) = tool(&hub, "add_recipe", product_alone).await;
+    assert!(failed && said.contains("quantité"), "{said}");
 }
