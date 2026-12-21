@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use cuisine_api::{NewProduct, ProductPatch, ProductView, Topic};
 use cuisine_core::{Catalog, ProductId, Qty, Unit, amount_for, normalize};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 
 use super::error::{ApiError, ApiJson, ApiPath};
 use super::{read, write};
@@ -13,7 +13,7 @@ use crate::AppState;
 use crate::store::products;
 
 /// Ce qu'un produit change à l'écran : sa fiche, sa ligne du stock, le nom de sa carte.
-const PRODUCT_TOPICS: [Topic; 3] = [Topic::Products, Topic::Stock, Topic::Cards];
+pub(super) const PRODUCT_TOPICS: [Topic; 3] = [Topic::Products, Topic::Stock, Topic::Cards];
 
 /// `GET /api/products`, par nom.
 pub(super) async fn list(
@@ -40,24 +40,27 @@ pub(super) async fn create(
     State(state): State<AppState>,
     ApiJson(new): ApiJson<NewProduct>,
 ) -> Result<(StatusCode, Json<ProductView>), ApiError> {
-    write(&state, &PRODUCT_TOPICS, move |tx| {
-        let unit = new.unit;
-        let product = products::NewProduct {
-            name: new.name,
-            unit,
-            aisle: new.aisle,
-            pack: amount(new.pack.as_deref(), unit)?,
-            step: amount(new.step.as_deref(), unit)?,
-            shelf_days: new.shelf_days,
-            each: amount(new.each.as_deref(), Unit::G)?,
-            minimum: amount(new.minimum.as_deref(), unit)?,
-        };
-        let id = products::create(tx, &product)?;
-        tracing::info!(product = %id, "produit créé");
-        current_view(tx, &id)
-    })
-    .await
-    .map(|view| (StatusCode::CREATED, Json(view)))
+    write(&state, &PRODUCT_TOPICS, move |tx| create_in(tx, new))
+        .await
+        .map(|view| (StatusCode::CREATED, Json(view)))
+}
+
+/// Crée le produit `new` et renvoie sa fiche ; partagé avec le MCP.
+pub(super) fn create_in(tx: &Transaction<'_>, new: NewProduct) -> Result<ProductView, ApiError> {
+    let unit = new.unit;
+    let product = products::NewProduct {
+        name: new.name,
+        unit,
+        aisle: new.aisle,
+        pack: amount(new.pack.as_deref(), unit)?,
+        step: amount(new.step.as_deref(), unit)?,
+        shelf_days: new.shelf_days,
+        each: amount(new.each.as_deref(), Unit::G)?,
+        minimum: amount(new.minimum.as_deref(), unit)?,
+    };
+    let id = products::create(tx, &product)?;
+    tracing::info!(product = %id, "produit créé");
+    current_view(tx, &id)
 }
 
 /// `PATCH /api/products/{id}` : champ absent = inchangé, `null` = retiré.

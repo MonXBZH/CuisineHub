@@ -1,4 +1,5 @@
-//! Serveur MCP (`POST /mcp`) : une IA cherche un produit et ajoute une recette, rien d'autre.
+//! Serveur MCP (`POST /mcp`) : une IA cherche ou crée un produit et ajoute une recette, rien
+//! d'autre.
 //!
 //! Transport « Streamable HTTP » sans état : chaque message JSON-RPC reçoit une réponse JSON.
 //! Accès par clé dédiée (`CUISINEHUB_MCP_KEY`), hors session : la clé n'ouvre que cette route.
@@ -12,7 +13,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use cuisine_api::{RecipeInput, Topic};
+use cuisine_api::{IngredientInput, NewProduct, RecipeInput, Topic};
 use cuisine_core::{Provenance, normalize};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -21,6 +22,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::error::{ApiError, body};
+use super::products::{PRODUCT_TOPICS, create_in};
 use super::recipes::new_recipe;
 use super::{read, write};
 use crate::AppState;
@@ -145,7 +147,8 @@ fn tools() -> Value {
         {
             "name": "search_products",
             "description": "Produits suivis dans le stock du foyer : identifiant, nom, unité \
-                (g, ml ou pc). À appeler avant add_recipe pour relier les ingrédients au stock.",
+                (g, ml ou pc). À appeler avant add_recipe pour relier les ingrédients au stock ; \
+                un ingrédient absent se crée avec create_product.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -159,14 +162,38 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true }
         },
         {
+            "name": "create_product",
+            "description": "Crée la fiche d'un ingrédient absent du stock du foyer (stock vide), \
+                pour le relier à une recette avec l'identifiant renvoyé. Cherche d'abord avec \
+                search_products : un nom déjà pris est refusé. Ne crée pas de fiche pour ce \
+                qu'on ne suit pas (sel, poivre, eau).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string",
+                        "description": "Nom générique au singulier, 1 à 80 caractères : \
+                            « Mascarpone », « Crème liquide entière »." },
+                    "unit": { "type": "string", "enum": ["g", "ml", "pc"],
+                        "description": "Unité des quantités, fixée pour toujours : g pour \
+                            ce qui se pèse, ml pour un liquide, pc pour ce qui se compte." },
+                    "aisle": { "type": "string", "enum": cuisine_core::AISLES,
+                        "description": "Rayon du magasin." }
+                },
+                "required": ["name", "unit", "aisle"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false }
+        },
+        {
             "name": "add_recipe",
             "description": "Ajoute une recette au hub de cuisine du foyer, en français et en \
                 unités métriques. Reprends fidèlement la recette fournie, sans rien inventer ; \
                 s'il manque les parts ou la durée, demande-les ou annonce ton estimation. \
                 Chaque étape est affichée seule à l'écran pendant la cuisson : une action par \
                 étape, avec ses quantités, températures et durées. Cherche d'abord les produits \
-                avec search_products : un ingrédient relié à un produit sera retiré du stock une \
-                fois la recette cuisinée.",
+                avec search_products, crée ceux qui manquent avec create_product : un ingrédient \
+                relié à un produit, avec sa quantité, sera retiré du stock une fois la recette \
+                cuisinée et peut partir aux courses.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -180,7 +207,8 @@ fn tools() -> Value {
                         "items": {
                             "type": "object",
                             "description": "Soit product et amount (produit du hub), soit label \
-                                seul, quantité comprise (« 1 pincée de sel »).",
+                                seul, quantité comprise (« 1 pincée de sel »). Un amount sans \
+                                product est ajouté devant le label.",
                             "properties": {
                                 "label": { "type": "string",
                                     "description": "Texte affiché, 1 à 80 caractères." },
@@ -213,6 +241,7 @@ async fn call(state: &AppState, params: &Value) -> Option<Value> {
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
     let outcome = match params["name"].as_str()? {
         "search_products" => search_products(state, arguments).await,
+        "create_product" => create_product(state, arguments).await,
         "add_recipe" => add_recipe(state, arguments).await,
         _ => return None,
     };
@@ -253,10 +282,38 @@ async fn search_products(state: &AppState, value: Value) -> Result<String, ApiEr
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Creation {
+    name: String,
+    unit: cuisine_core::Unit,
+    aisle: String,
+}
+
+async fn create_product(state: &AppState, value: Value) -> Result<String, ApiError> {
+    let Creation { name, unit, aisle } = arguments(value)?;
+    let new = NewProduct {
+        name: one_line(&name),
+        unit,
+        aisle,
+        pack: None,
+        step: None,
+        shelf_days: None,
+        each: None,
+        minimum: None,
+    };
+    write(state, &PRODUCT_TOPICS, move |tx| {
+        let view = create_in(tx, new)?;
+        Ok(json!({ "id": view.id, "name": view.name, "unit": view.unit }).to_string())
+    })
+    .await
+}
+
 async fn add_recipe(state: &AppState, value: Value) -> Result<String, ApiError> {
     let input: RecipeInput = arguments(value)?;
     let input = RecipeInput {
         title: one_line(&input.title),
+        ingredients: input.ingredients.into_iter().map(amount_in_label).collect(),
         steps: input.steps.iter().map(|step| one_line(step)).collect(),
         ..input
     };
@@ -280,6 +337,22 @@ async fn add_recipe(state: &AppState, value: Value) -> Result<String, ApiError> 
         ))
     })
     .await
+}
+
+/// Une quantité sans produit ne se suit pas : elle rejoint le libellé (« 1 tasse café »).
+fn amount_in_label(ingredient: IngredientInput) -> IngredientInput {
+    match ingredient {
+        IngredientInput {
+            product: None,
+            amount: Some(amount),
+            label,
+        } => IngredientInput {
+            label: Some(one_line(&format!("{amount} {}", label.unwrap_or_default()))),
+            product: None,
+            amount: None,
+        },
+        other => other,
+    }
 }
 
 /// Texte sur une ligne : la base refuse les caractères de contrôle, les IA en mettent.

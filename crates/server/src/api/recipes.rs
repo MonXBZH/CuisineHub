@@ -259,9 +259,15 @@ fn ingredient(catalog: &Catalog, input: IngredientInput) -> Result<Ingredient, A
                 product,
             })
         }
-        _ => {
+        (Some(_), None) => {
             return Err(ApiError::Invalid(
-                "Un ingrédient suivi a un produit et une quantité.".to_owned(),
+                "Un ingrédient relié à un produit a besoin d'une quantité (« 200 g »).".to_owned(),
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(ApiError::Invalid(
+                "Une quantité à part demande un produit ; sinon, elle va dans le libellé."
+                    .to_owned(),
             ));
         }
     };

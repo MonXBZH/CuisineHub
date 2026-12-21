@@ -9,6 +9,14 @@ un test refuse deux fois la même version ou un ordre cassé. Les titres reconnu
 `### Modifié` et `### Corrigé`, et chaque ligne est une puce `- ` tenant sur UNE ligne, sans indentation ni
 mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 
+## 0.6.1 — 2026-12-21
+
+### Ajouté
+- L'IA peut créer la fiche d'un ingrédient qui manque au stock, pour le relier à la recette qu'elle envoie. La fiche démarre sans stock.
+
+### Corrigé
+- Une recette envoyée par l'IA n'est plus refusée quand un ingrédient non suivi a sa quantité à part : la quantité rejoint son libellé.
+
 ## 0.6.0 — 2026-12-20
 
 ### Ajouté
