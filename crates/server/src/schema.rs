@@ -182,6 +182,14 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID, STRICT;
     CREATE INDEX off_cache_fetched_at ON off_cache (fetched_at);
 ",
+    // v6 : −/+ des lignes de courses. Le réglage à la main d'un produit, en centièmes signés,
+    // s'ajoute à ce que la liste calcule ; il disparaît quand le produit est coché.
+    "
+    CREATE TABLE shopping_adjust (
+        product_id TEXT PRIMARY KEY REFERENCES products (id) ON DELETE CASCADE,
+        delta      INTEGER NOT NULL CHECK (delta <> 0)
+    ) WITHOUT ROWID, STRICT;
+",
 ];
 
 /// Amène la base à la dernière version du schéma, en une seule transaction.
@@ -234,13 +242,14 @@ mod tests {
     fn fresh_database_gets_the_latest_version() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 5);
+        assert_eq!(version(&conn), 6);
         assert!(has_table(&conn, "sessions"));
         assert!(has_table(&conn, "auth_meta"));
         assert!(has_table(&conn, "known_clients"));
         for table in V3_TABLES.into_iter().chain(V5_TABLES) {
             assert!(has_table(&conn, table), "{table}");
         }
+        assert!(has_table(&conn, "shopping_adjust"));
     }
 
     const V5_TABLES: [&str; 3] = ["barcodes", "scan_events", "off_cache"];
@@ -270,7 +279,7 @@ mod tests {
         )
         .unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 5);
+        assert_eq!(version(&conn), 6);
         for table in V3_TABLES {
             assert!(has_table(&conn, table), "{table}");
         }
@@ -407,7 +416,7 @@ mod tests {
         conn.execute("INSERT INTO auth_meta (key, value) VALUES ('k', x'01')", [])
             .unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 5);
+        assert_eq!(version(&conn), 6);
         assert!(has_table(&conn, "known_clients"));
         let kept: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth_meta", [], |r| r.get(0))
@@ -429,7 +438,7 @@ mod tests {
         )
         .unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 5);
+        assert_eq!(version(&conn), 6);
         let (title, note, review): (String, Option<String>, i64) = conn
             .query_row(
                 "SELECT r.title, r.source_note, s.review FROM recipes r
@@ -456,7 +465,7 @@ mod tests {
         )
         .unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 5);
+        assert_eq!(version(&conn), 6);
         for table in V5_TABLES {
             assert!(has_table(&conn, table), "{table}");
         }
@@ -497,7 +506,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(version(&conn), 5);
+        assert_eq!(version(&conn), 6);
     }
 
     #[test]
@@ -506,7 +515,7 @@ mod tests {
         let path = dir.path().join("neuve.db");
         let db = crate::Database::open(&path).unwrap();
         db.with_conn(|c| {
-            assert_eq!(version(c), 5);
+            assert_eq!(version(c), 6);
             assert!(has_table(c, "sessions"));
             c.execute("INSERT INTO auth_meta (key, value) VALUES ('k', x'01')", [])?;
             Ok(())
@@ -516,7 +525,7 @@ mod tests {
         let again = crate::Database::open(&path).unwrap();
         again
             .with_conn(|c| {
-                assert_eq!(version(c), 5);
+                assert_eq!(version(c), 6);
                 let kept: i64 = c.query_row("SELECT COUNT(*) FROM auth_meta", [], |r| r.get(0))?;
                 assert_eq!(kept, 1, "la réouverture ne refait aucune migration");
                 Ok(())

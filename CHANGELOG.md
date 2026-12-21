@@ -9,6 +9,12 @@ un test refuse deux fois la même version ou un ordre cassé. Les titres reconnu
 `### Modifié` et `### Corrigé`, et chaque ligne est une puce `- ` tenant sur UNE ligne, sans indentation ni
 mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 
+## 0.7.0 — 2026-12-21
+
+### Ajouté
+- Chaque ligne de la liste de courses a ses boutons − et + : la quantité à acheter change du pas de la fiche (100 g par défaut), pour tout le foyer, jusqu'à ce qu'on coche Pris.
+- Le détail d'une ligne montre ce qui a été réglé au − et au +. Un réglage s'oublie quand on coche Pris ou quand la ligne quitte la liste.
+
 ## 0.6.1 — 2026-12-21
 
 ### Ajouté
