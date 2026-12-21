@@ -49,6 +49,8 @@ pub use recipe::{
     Ingredient, Need, Provenance, Recipe, Recipes, Source, Step, TrackedAmount, Visibility,
 };
 pub use scan::{Barcode, BarcodeError, Suggestion, aisle_for, pack_from_text, suggest};
-pub use shopping::{ListEntry, NeedSource, PendingNeed, adjust_step, shopping_list};
+pub use shopping::{
+    ListEntry, NeedSource, PendingNeed, adjust_step, shopping_list, shopping_list_adjusted,
+};
 pub use stock::{Stock, StockEntry};
 pub use text::normalize;

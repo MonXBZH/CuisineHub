@@ -7,7 +7,9 @@ use cuisine_api::{
     Bought, CheckProduct, DetailLine, FreeItem, NewShoppingItem, ProductId, RecipeAdded, RecipeId,
     RecipeShopping, ShoppingView, StepRequest, ToBuy, Topic,
 };
-use cuisine_core::{ListEntry, NeedSource, Qty, StepDirection, Unit, amount_for, shopping_list};
+use cuisine_core::{
+    ListEntry, NeedSource, Qty, StepDirection, Unit, amount_for, shopping_list_adjusted,
+};
 use rusqlite::Connection;
 
 use super::error::{ApiError, ApiJson, ApiPath};
@@ -180,19 +182,17 @@ fn list(conn: &Connection) -> Result<ShoppingView, ApiError> {
     let catalog = products::catalog(conn)?;
     let lines = shopping::pending(conn)?;
     let needs: Vec<_> = lines.iter().map(|l| l.need.clone()).collect();
-    let entries = shopping_list(
+    let entries = shopping_list_adjusted(
         &stock::load(conn)?,
         &catalog,
         &products::minimums(conn)?,
         &needs,
+        &shopping::adjustments(conn)?,
     );
-    let adjustments = shopping::adjustments(conn)?;
     let to_buy = entries
         .into_iter()
         .filter_map(|entry| {
             let product = catalog.get(&entry.product)?;
-            let delta = adjustments.get(&entry.product).copied().unwrap_or(0);
-            let entry = entry.adjusted(delta, Some(product));
             let fmt = |q: Qty| q.display(product.unit).to_string();
             Some(ToBuy {
                 name: product.name.clone(),
@@ -219,6 +219,7 @@ fn list(conn: &Connection) -> Result<ShoppingView, ApiError> {
                 label: format!("{} — {}", product.name, recipe_label(title, *servings)),
                 qty_text: line.need.qty.display(product.unit).to_string(),
                 item: Some(line.id),
+                product: Some(line.need.product.clone()),
             })
         })
         .collect();
@@ -275,12 +276,14 @@ fn detail(entry: &ListEntry, unit: Unit, lines: &[PendingLine]) -> Vec<DetailLin
                     label: recipe_label(title, *servings),
                     qty_text: fmt(need.qty),
                     item: Some(id),
+                    product: None,
                 });
             }
             NeedSource::Manual => manual.push(DetailLine {
                 label: "Ajouté à la main".to_owned(),
                 qty_text: fmt(need.qty),
                 item: Some(id),
+                product: None,
             }),
         }
     }
@@ -289,6 +292,7 @@ fn detail(entry: &ListEntry, unit: Unit, lines: &[PendingLine]) -> Vec<DetailLin
             label: "Minimum à garder".to_owned(),
             qty_text: fmt(minimum),
             item: None,
+            product: None,
         });
     }
     let deducted = entry.have.min(recipes + entry.minimum.unwrap_or(Qty::ZERO));
@@ -297,6 +301,7 @@ fn detail(entry: &ListEntry, unit: Unit, lines: &[PendingLine]) -> Vec<DetailLin
             label: "Déjà en stock".to_owned(),
             qty_text: format!("−{}", fmt(deducted)),
             item: None,
+            product: None,
         });
     }
     detail.extend(manual);
@@ -307,6 +312,7 @@ fn detail(entry: &ListEntry, unit: Unit, lines: &[PendingLine]) -> Vec<DetailLin
             label: "Réglé au −/+".to_owned(),
             qty_text: format!("{sign}{}", fmt(size)),
             item: None,
+            product: None,
         });
     }
     detail

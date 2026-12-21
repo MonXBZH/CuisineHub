@@ -681,3 +681,51 @@ async fn a_line_that_leaves_the_list_forgets_its_adjustment() {
         "2 L"
     );
 }
+
+#[tokio::test]
+async fn plus_on_a_covered_line_buys_some_more_until_minus_puts_it_back() {
+    let hub = hub();
+    let cookie = log_in(&hub, VISITOR).await;
+    let body = json!({ "name": "Lait", "unit": "ml", "aisle": "Crèmerie" });
+    let milk = ok(&hub, &cookie, "POST", "/api/products", Some(body)).await["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    set_stock(&hub, &cookie, &milk, "5 L").await;
+    let recipe = gratin(&hub, &cookie, &milk).await;
+    add_recipe(&hub, &cookie, &recipe).await;
+    let list = shopping(&hub, &cookie).await;
+    assert_eq!(list["to_buy"], json!([]));
+    assert_eq!(list["covered"][0]["product"], milk.as_str());
+
+    assert_eq!(
+        step(&hub, &cookie, &milk, "up").await,
+        StatusCode::NO_CONTENT
+    );
+    set_stock(&hub, &cookie, &milk, "6 L").await;
+    let list = shopping(&hub, &cookie).await;
+    assert_eq!(list["covered"], json!([]));
+    let line = &list["to_buy"][0];
+    assert_eq!(
+        (line["qty_text"].as_str(), line["packs"].as_u64()),
+        (Some("10 cl"), Some(1))
+    );
+    let shown = line["detail"].as_array().expect("détail").last().cloned();
+    assert_eq!(shown.map(|d| d["qty_text"].clone()), Some(json!("+10 cl")));
+
+    assert_eq!(
+        step(&hub, &cookie, &milk, "down").await,
+        StatusCode::NO_CONTENT
+    );
+    let list = shopping(&hub, &cookie).await;
+    assert_eq!(list["to_buy"], json!([]));
+    assert_eq!(list["covered"][0]["product"], milk.as_str());
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM shopping_adjust"), 0);
+
+    let body = json!({ "name": "Sel", "unit": "g", "aisle": "Épicerie" });
+    let salt = ok(&hub, &cookie, "POST", "/api/products", Some(body)).await["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    assert_eq!(step(&hub, &cookie, &salt, "up").await, StatusCode::CONFLICT);
+}
