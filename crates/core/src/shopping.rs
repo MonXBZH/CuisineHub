@@ -117,14 +117,28 @@ pub fn shopping_list(
     minimums: &BTreeMap<ProductId, Qty>,
     pending: &[PendingNeed],
 ) -> Vec<ListEntry> {
+    shopping_list_adjusted(stock, catalog, minimums, pending, &BTreeMap::new())
+}
+
+/// [`shopping_list`] avec les réglages au −/+ (`adjust` : centièmes signés par produit, voir
+/// [`ListEntry::adjusted`]) : un réglage positif met à la liste un produit que le stock couvre.
+#[must_use]
+pub fn shopping_list_adjusted(
+    stock: &Stock,
+    catalog: &Catalog,
+    minimums: &BTreeMap<ProductId, Qty>,
+    pending: &[PendingNeed],
+    adjust: &BTreeMap<ProductId, i64>,
+) -> Vec<ListEntry> {
     let products: BTreeSet<&ProductId> = pending
         .iter()
         .map(|n| &n.product)
         .chain(minimums.keys())
+        .chain(adjust.keys())
         .collect();
     let mut entries: Vec<((usize, String), ListEntry)> = products
         .into_iter()
-        .filter_map(|id| {
+        .map(|id| {
             let needs: Vec<PendingNeed> = pending
                 .iter()
                 .filter(|n| &n.product == id)
@@ -141,18 +155,16 @@ pub fn shopping_list(
             let have = stock.qty(id);
             let wanted = sum(false) + minimum.unwrap_or(Qty::ZERO);
             let to_buy = wanted.saturating_sub(have) + sum(true);
-            if to_buy.is_zero() {
-                return None;
-            }
             let product = catalog.get(id);
             let pack = product.map_or(Qty::units(1), |p| p.pack);
             let packs = to_buy.packs(pack);
             let buy_qty = pack_times(pack, packs);
+            let delta = adjust.get(id).copied().unwrap_or(0);
             let key = product.map_or((AISLES.len() + 1, id.as_str().to_owned()), |p| {
                 let aisle = AISLES.iter().position(|a| *a == p.category);
                 (aisle.unwrap_or(AISLES.len()), normalize(&p.name))
             });
-            Some((
+            (
                 key,
                 ListEntry {
                     product: id.clone(),
@@ -163,9 +175,11 @@ pub fn shopping_list(
                     minimum,
                     needs,
                     adjust: 0,
-                },
-            ))
+                }
+                .adjusted(delta, product),
+            )
         })
+        .filter(|(_, entry)| !entry.to_buy.is_zero())
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries.into_iter().map(|(_, e)| e).collect()
@@ -482,6 +496,27 @@ mod tests {
             adjust_step(Qty::units(2), 0, Qty::ZERO, true),
             100,
             "pas nul : une unité"
+        );
+    }
+
+    #[test]
+    fn a_positive_adjustment_puts_a_covered_product_on_the_list() {
+        let stock = stock_of(&[("lait", Qty::units(5000))]);
+        let needs = [recipe_need("lait", Qty::units(1000))];
+        assert_eq!(
+            shopping_list(&stock, &catalog(), &BTreeMap::new(), &needs),
+            []
+        );
+        let more = BTreeMap::from([(id("lait"), 100_000)]);
+        let list = shopping_list_adjusted(&stock, &catalog(), &BTreeMap::new(), &needs, &more);
+        assert_eq!(
+            (list[0].to_buy, list[0].packs, list[0].adjust),
+            (Qty::units(1000), 1, 100_000)
+        );
+        let less = BTreeMap::from([(id("lait"), -100_000)]);
+        assert_eq!(
+            shopping_list_adjusted(&stock, &catalog(), &BTreeMap::new(), &needs, &less),
+            []
         );
     }
 }

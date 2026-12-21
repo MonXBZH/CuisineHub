@@ -94,15 +94,6 @@ pub fn ProductRow(data: Data, item: ToBuy, ui: Ui) -> impl IntoView {
     };
     let packs = packs_text(&item);
     let detail = item.clone();
-    let step = {
-        let path = format!("/shopping/products/{product}/step");
-        move |direction| {
-            data.act(
-                api::post_done(path.clone(), Some(StepRequest { direction })),
-                SHOPPING,
-            );
-        }
-    };
     let name = item.name.clone();
     view! {
         <div class="shop-row">
@@ -117,27 +108,7 @@ pub fn ProductRow(data: Data, item: ToBuy, ui: Ui) -> impl IntoView {
                 <span class="q">{item.qty_text}</span>
                 <span class="dim">{packs}</span>
             </button>
-            <div class="ctl">
-                <button
-                    class="btn round"
-                    type="button"
-                    aria-label=format!("Moins : {name}")
-                    on:click={
-                        let step = step.clone();
-                        move |_| step(StepDirection::Down)
-                    }
-                >
-                    "−"
-                </button>
-                <button
-                    class="btn round"
-                    type="button"
-                    aria-label=format!("Plus : {name}")
-                    on:click=move |_| step(StepDirection::Up)
-                >
-                    "+"
-                </button>
-            </div>
+            <StepButtons data product=product.clone() name minus=true />
         </div>
         {move || is_open.get().then(|| view! { <Detail data item=detail.clone() ui /> })}
     }
@@ -174,11 +145,54 @@ pub fn FreeRow(data: Data, item: FreeItem) -> impl IntoView {
 #[component]
 pub fn CoveredRow(data: Data, line: DetailLine) -> impl IntoView {
     let remove = remove_button(data, &line);
+    // + seul : il met le produit à acheter ; ramené à zéro, il revient ici.
+    let plus = line.product.clone().map(|product| {
+        view! { <StepButtons data product name=line.label.clone() minus=false /> }
+    });
     view! {
         <div class="shop-row">
             <span class="name">{line.label}</span>
             <span class="q">{line.qty_text}</span>
+            {plus}
             {remove}
+        </div>
+    }
+}
+
+/// −/+ d'un pas du produit sur la liste de courses ; `minus` : avec le −.
+#[component]
+fn StepButtons(data: Data, product: ProductId, name: String, minus: bool) -> impl IntoView {
+    let path = format!("/shopping/products/{product}/step");
+    let step = move |direction| {
+        data.act(
+            api::post_done(path.clone(), Some(StepRequest { direction })),
+            SHOPPING,
+        );
+    };
+    let down = step.clone();
+    let minus = minus.then(|| {
+        view! {
+            <button
+                class="btn round"
+                type="button"
+                aria-label=format!("Moins : {name}")
+                on:click=move |_| down(StepDirection::Down)
+            >
+                "−"
+            </button>
+        }
+    });
+    view! {
+        <div class="ctl">
+            {minus}
+            <button
+                class="btn round"
+                type="button"
+                aria-label=format!("Plus : {name}")
+                on:click=move |_| step(StepDirection::Up)
+            >
+                "+"
+            </button>
         </div>
     }
 }

@@ -9,6 +9,11 @@ un test refuse deux fois la même version ou un ordre cassé. Les titres reconnu
 `### Modifié` et `### Corrigé`, et chaque ligne est une puce `- ` tenant sur UNE ligne, sans indentation ni
 mise en forme (`**gras**`, backticks) : l'écran l'afficherait telle quelle.
 
+## 0.7.1 — 2026-12-21
+
+### Ajouté
+- Une ligne de recette couverte par le stock a son bouton + : le produit passe dans les courses pour un pas de plus, et le − le ramène sous Couvert par le stock.
+
 ## 0.7.0 — 2026-12-21
 
 ### Ajouté

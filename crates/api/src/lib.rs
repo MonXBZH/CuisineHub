@@ -487,6 +487,10 @@ pub struct DetailLine {
     /// à la main seulement).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<i64>,
+    /// Produit d'une ligne couverte par le stock, pour son + (`POST
+    /// /api/shopping/products/{id}/step`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<ProductId>,
 }
 
 /// Article libre en attente (« éponges »).

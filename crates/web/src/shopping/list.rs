@@ -94,11 +94,13 @@ mod tests {
                     label: "Gratin dauphinois, 6 parts".to_owned(),
                     qty_text: "1 L".to_owned(),
                     item: Some(4),
+                    product: None,
                 },
                 DetailLine {
                     label: "Minimum à garder".to_owned(),
                     qty_text: "2 L".to_owned(),
                     item: None,
+                    product: None,
                 },
             ],
         }
@@ -124,6 +126,7 @@ mod tests {
             label: "Lait — Gratin dauphinois, 6 parts".to_owned(),
             qty_text: "1 L".to_owned(),
             item: Some(9),
+            product: None,
         }
     }
 

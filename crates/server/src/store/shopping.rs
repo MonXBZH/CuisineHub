@@ -9,7 +9,8 @@ use std::num::NonZeroU32;
 
 use chrono::NaiveDate;
 use cuisine_core::{
-    ListEntry, NeedSource, PendingNeed, ProductId, Qty, RecipeId, adjust_step, shopping_list,
+    ListEntry, NeedSource, PendingNeed, ProductId, Qty, RecipeId, adjust_step,
+    shopping_list_adjusted,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -269,9 +270,8 @@ pub fn check_product(
 ) -> Result<i64, StoreError> {
     let catalog = products::catalog(tx)?;
     let before = stock::load(tx)?;
-    let entry = line_of(tx, &catalog, &before, product)?
+    let entry = line_of(tx, &catalog, &before, product, adjustment(tx, product)?)?
         .ok_or_else(|| StoreError::Conflict(ALREADY_CHECKED.to_owned()))?;
-    let entry = entry.adjusted(adjustment(tx, product)?, catalog.get(product));
     let amount = amount.unwrap_or(entry.buy_qty);
     if amount.is_zero() {
         return Err(StoreError::Invalid(
@@ -308,7 +308,7 @@ pub fn check_product(
     Ok(purchase)
 }
 
-/// La ligne calculée de `product`, sans réglage à la main ; `None` s'il n'y a rien à acheter.
+/// La ligne de `product` avec le réglage `delta` ; `None` s'il n'y a rien à acheter.
 ///
 /// # Errors
 /// [`StoreError::NotFound`] pour un produit inconnu, [`StoreError::Db`] sinon.
@@ -317,6 +317,7 @@ fn line_of(
     catalog: &cuisine_core::Catalog,
     stock: &cuisine_core::Stock,
     product: &ProductId,
+    delta: i64,
 ) -> Result<Option<ListEntry>, StoreError> {
     if catalog.get(product).is_none() {
         return Err(StoreError::NotFound);
@@ -330,7 +331,8 @@ fn line_of(
         .into_iter()
         .filter(|(id, _)| id == product)
         .collect();
-    Ok(shopping_list(stock, catalog, &minimums, &needs).pop())
+    let adjust = BTreeMap::from([(product.clone(), delta)]);
+    Ok(shopping_list_adjusted(stock, catalog, &minimums, &needs, &adjust).pop())
 }
 
 /// Réglages à la main en cours, en centièmes signés par produit.
@@ -345,7 +347,8 @@ pub fn adjustments(conn: &Connection) -> Result<BTreeMap<ProductId, i64>, StoreE
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Efface les réglages au −/+ des produits que la liste n'achète plus.
+/// Efface les réglages au −/+ des produits que la liste n'achète plus, réglage compris : un
+/// réglage positif garde sa ligne, un réglage négatif s'oublie quand elle tombe à zéro.
 ///
 /// # Errors
 /// [`StoreError::Db`].
@@ -355,11 +358,12 @@ pub fn forget_stale(tx: &Transaction<'_>) -> Result<(), StoreError> {
         return Ok(());
     }
     let needs: Vec<PendingNeed> = pending(tx)?.into_iter().map(|line| line.need).collect();
-    let list = shopping_list(
+    let list = shopping_list_adjusted(
         &stock::load(tx)?,
         &products::catalog(tx)?,
         &products::minimums(tx)?,
         &needs,
+        &adjusted,
     );
     for product in adjusted.keys() {
         if !list.iter().any(|entry| &entry.product == product) {
@@ -390,10 +394,18 @@ fn adjustment(conn: &Connection, product: &ProductId) -> Result<i64, StoreError>
 /// à acheter, [`StoreError::Db`] sinon.
 pub fn step_product(tx: &Transaction<'_>, product: &ProductId, up: bool) -> Result<(), StoreError> {
     let catalog = products::catalog(tx)?;
-    let entry = line_of(tx, &catalog, &stock::load(tx)?, product)?
-        .ok_or_else(|| StoreError::Conflict(ALREADY_CHECKED.to_owned()))?;
+    let computed = line_of(tx, &catalog, &stock::load(tx)?, product, 0)?;
+    let current = adjustment(tx, product)?;
+    // Sans ligne à acheter, seule une ligne de recette couverte par le stock se règle.
+    let covered = pending(tx)?
+        .iter()
+        .any(|line| &line.need.product == product);
+    if computed.is_none() && current == 0 && !covered {
+        return Err(StoreError::Conflict(ALREADY_CHECKED.to_owned()));
+    }
+    let base = computed.map_or(Qty::ZERO, |entry| entry.to_buy);
     let step = catalog.get(product).map_or(Qty::units(1), |p| p.step);
-    let delta = adjust_step(entry.to_buy, adjustment(tx, product)?, step, up);
+    let delta = adjust_step(base, current, step, up);
     if delta == 0 {
         tx.execute(
             "DELETE FROM shopping_adjust WHERE product_id = ?1",
