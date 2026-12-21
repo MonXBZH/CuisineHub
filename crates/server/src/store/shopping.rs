@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use chrono::NaiveDate;
-use cuisine_core::{NeedSource, PendingNeed, ProductId, Qty, RecipeId, shopping_list};
+use cuisine_core::{
+    ListEntry, NeedSource, PendingNeed, ProductId, Qty, RecipeId, adjust_step, shopping_list,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use super::{LABEL_MAX_CHARS, StoreError, checked_text, products, recipes, stock};
@@ -266,22 +268,10 @@ pub fn check_product(
     today: NaiveDate,
 ) -> Result<i64, StoreError> {
     let catalog = products::catalog(tx)?;
-    if catalog.get(product).is_none() {
-        return Err(StoreError::NotFound);
-    }
-    let needs: Vec<PendingNeed> = pending(tx)?
-        .into_iter()
-        .map(|line| line.need)
-        .filter(|need| &need.product == product)
-        .collect();
-    let minimums: BTreeMap<ProductId, Qty> = products::minimums(tx)?
-        .into_iter()
-        .filter(|(id, _)| id == product)
-        .collect();
     let before = stock::load(tx)?;
-    let entry = shopping_list(&before, &catalog, &minimums, &needs)
-        .pop()
+    let entry = line_of(tx, &catalog, &before, product)?
         .ok_or_else(|| StoreError::Conflict(ALREADY_CHECKED.to_owned()))?;
+    let entry = entry.adjusted(adjustment(tx, product)?, catalog.get(product));
     let amount = amount.unwrap_or(entry.buy_qty);
     if amount.is_zero() {
         return Err(StoreError::Invalid(
@@ -303,6 +293,10 @@ pub fn check_product(
         "UPDATE shopping_items SET purchase_id = ?1 WHERE product_id = ?2 AND purchase_id IS NULL",
         rusqlite::params![purchase, product.as_str()],
     )?;
+    tx.execute(
+        "DELETE FROM shopping_adjust WHERE product_id = ?1",
+        [product.as_str()],
+    )?;
     let from_minimum = minimum_share(&entry);
     if !from_minimum.is_zero() {
         tx.execute(
@@ -312,6 +306,107 @@ pub fn check_product(
         )?;
     }
     Ok(purchase)
+}
+
+/// La ligne calculée de `product`, sans réglage à la main ; `None` s'il n'y a rien à acheter.
+///
+/// # Errors
+/// [`StoreError::NotFound`] pour un produit inconnu, [`StoreError::Db`] sinon.
+fn line_of(
+    tx: &Transaction<'_>,
+    catalog: &cuisine_core::Catalog,
+    stock: &cuisine_core::Stock,
+    product: &ProductId,
+) -> Result<Option<ListEntry>, StoreError> {
+    if catalog.get(product).is_none() {
+        return Err(StoreError::NotFound);
+    }
+    let needs: Vec<PendingNeed> = pending(tx)?
+        .into_iter()
+        .map(|line| line.need)
+        .filter(|need| &need.product == product)
+        .collect();
+    let minimums: BTreeMap<ProductId, Qty> = products::minimums(tx)?
+        .into_iter()
+        .filter(|(id, _)| id == product)
+        .collect();
+    Ok(shopping_list(stock, catalog, &minimums, &needs).pop())
+}
+
+/// Réglages à la main en cours, en centièmes signés par produit.
+///
+/// # Errors
+/// [`StoreError::Db`].
+pub fn adjustments(conn: &Connection) -> Result<BTreeMap<ProductId, i64>, StoreError> {
+    let mut statement = conn.prepare("SELECT product_id, delta FROM shopping_adjust")?;
+    let rows = statement.query_map([], |row| {
+        Ok((ProductId::new(row.get::<_, String>(0)?), row.get(1)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Efface les réglages au −/+ des produits que la liste n'achète plus.
+///
+/// # Errors
+/// [`StoreError::Db`].
+pub fn forget_stale(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let adjusted = adjustments(tx)?;
+    if adjusted.is_empty() {
+        return Ok(());
+    }
+    let needs: Vec<PendingNeed> = pending(tx)?.into_iter().map(|line| line.need).collect();
+    let list = shopping_list(
+        &stock::load(tx)?,
+        &products::catalog(tx)?,
+        &products::minimums(tx)?,
+        &needs,
+    );
+    for product in adjusted.keys() {
+        if !list.iter().any(|entry| &entry.product == product) {
+            tx.execute(
+                "DELETE FROM shopping_adjust WHERE product_id = ?1",
+                [product.as_str()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn adjustment(conn: &Connection, product: &ProductId) -> Result<i64, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT delta FROM shopping_adjust WHERE product_id = ?1",
+            [product.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// −/+ d'un pas du produit sur sa ligne de courses ; le réglage reste jusqu'au cochage.
+///
+/// # Errors
+/// [`StoreError::NotFound`] pour un produit inconnu, [`StoreError::Conflict`] s'il n'est plus
+/// à acheter, [`StoreError::Db`] sinon.
+pub fn step_product(tx: &Transaction<'_>, product: &ProductId, up: bool) -> Result<(), StoreError> {
+    let catalog = products::catalog(tx)?;
+    let entry = line_of(tx, &catalog, &stock::load(tx)?, product)?
+        .ok_or_else(|| StoreError::Conflict(ALREADY_CHECKED.to_owned()))?;
+    let step = catalog.get(product).map_or(Qty::units(1), |p| p.step);
+    let delta = adjust_step(entry.to_buy, adjustment(tx, product)?, step, up);
+    if delta == 0 {
+        tx.execute(
+            "DELETE FROM shopping_adjust WHERE product_id = ?1",
+            [product.as_str()],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO shopping_adjust (product_id, delta) VALUES (?1, ?2)
+             ON CONFLICT (product_id) DO UPDATE SET delta = excluded.delta",
+            rusqlite::params![product.as_str(), delta],
+        )?;
+    }
+    Ok(())
 }
 
 /// Part du manque due au minimum : `max(0, recettes + minimum − stock) − max(0, recettes − stock)`.

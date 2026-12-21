@@ -125,6 +125,7 @@ textarea { width: 100%; min-height: 160px; padding: 12px 14px; resize: vertical;
 .shop-row .open { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 52px; padding: 4px 0; background: transparent; border: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .shop-row .open .name { flex: 1 1 8em; }
 .shop-row .open:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.shop-row .ctl { display: flex; gap: 8px; }
 .shop-row.done .name, .shop-row.done .q { text-decoration: line-through; color: var(--dim); }
 .tick { display: flex; align-items: center; justify-content: center; gap: 10px; min-width: 52px; min-height: 52px; font-weight: 600; cursor: pointer; }
 .tick input { width: 28px; height: 28px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }

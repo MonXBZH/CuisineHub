@@ -5,9 +5,9 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use cuisine_api::{
     Bought, CheckProduct, DetailLine, FreeItem, NewShoppingItem, ProductId, RecipeAdded, RecipeId,
-    RecipeShopping, ShoppingView, ToBuy, Topic,
+    RecipeShopping, ShoppingView, StepRequest, ToBuy, Topic,
 };
-use cuisine_core::{ListEntry, NeedSource, Qty, Unit, amount_for, shopping_list};
+use cuisine_core::{ListEntry, NeedSource, Qty, StepDirection, Unit, amount_for, shopping_list};
 use rusqlite::Connection;
 
 use super::error::{ApiError, ApiJson, ApiPath};
@@ -139,6 +139,20 @@ pub(super) async fn check_item(
     .await
 }
 
+/// `POST /api/shopping/products/{id}/step` : 204 ; −/+ d'un pas du produit sur sa ligne.
+pub(super) async fn step_product(
+    State(state): State<AppState>,
+    ApiPath(product): ApiPath<ProductId>,
+    ApiJson(request): ApiJson<StepRequest>,
+) -> Result<StatusCode, ApiError> {
+    write(&state, &[Topic::Shopping], move |tx| {
+        let up = request.direction == StepDirection::Up;
+        shopping::step_product(tx, &product, up)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
 /// `POST /api/shopping/purchases/{id}/uncheck` : 204 ; défait l'achat, stock compris.
 pub(super) async fn uncheck(
     State(state): State<AppState>,
@@ -172,10 +186,13 @@ fn list(conn: &Connection) -> Result<ShoppingView, ApiError> {
         &products::minimums(conn)?,
         &needs,
     );
+    let adjustments = shopping::adjustments(conn)?;
     let to_buy = entries
         .into_iter()
         .filter_map(|entry| {
             let product = catalog.get(&entry.product)?;
+            let delta = adjustments.get(&entry.product).copied().unwrap_or(0);
+            let entry = entry.adjusted(delta, Some(product));
             let fmt = |q: Qty| q.display(product.unit).to_string();
             Some(ToBuy {
                 name: product.name.clone(),
@@ -283,6 +300,15 @@ fn detail(entry: &ListEntry, unit: Unit, lines: &[PendingLine]) -> Vec<DetailLin
         });
     }
     detail.extend(manual);
+    if entry.adjust != 0 {
+        let sign = if entry.adjust > 0 { "+" } else { "−" };
+        let size = Qty::from_hundredths(entry.adjust.unsigned_abs());
+        detail.push(DetailLine {
+            label: "Réglé au −/+".to_owned(),
+            qty_text: format!("{sign}{}", fmt(size)),
+            item: None,
+        });
+    }
     detail
 }
 

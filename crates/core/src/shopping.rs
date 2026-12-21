@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{AISLES, Catalog};
+use crate::catalog::{AISLES, Catalog, Product};
 use crate::ids::{ProductId, RecipeId};
 use crate::quantity::Qty;
 use crate::stock::Stock;
@@ -55,6 +55,55 @@ pub struct ListEntry {
     pub minimum: Option<Qty>,
     /// Besoins en attente de ce produit, dans l'ordre reçu.
     pub needs: Vec<PendingNeed>,
+    /// Réglage à la main déjà compté dans `to_buy`, en centièmes signés (voir
+    /// [`ListEntry::adjusted`]).
+    pub adjust: i64,
+}
+
+impl ListEntry {
+    /// La ligne avec le réglage à la main `delta` (centièmes signés) : `to_buy + delta`, jamais
+    /// sous `min(to_buy, pas)` ; conditionnements recalculés. `product` : sa fiche, si connue.
+    #[must_use]
+    pub fn adjusted(self, delta: i64, product: Option<&Product>) -> Self {
+        let step = product.map_or(Qty::units(1), |p| p.step);
+        let to_buy = shifted(self.to_buy, delta, step);
+        let pack = product.map_or(Qty::units(1), |p| p.pack);
+        let packs = to_buy.packs(pack);
+        Self {
+            adjust: signed(to_buy) - signed(self.to_buy),
+            buy_qty: pack_times(pack, packs),
+            packs,
+            to_buy,
+            ..self
+        }
+    }
+}
+
+/// Nouveau réglage après un −/+ d'un `step` sur une ligne qui demande `computed` sans réglage
+/// et `delta` avec : le résultat retombe sur un multiple du pas, jamais sous `min(computed, pas)`.
+#[must_use]
+pub fn adjust_step(computed: Qty, delta: i64, step: Qty, up: bool) -> i64 {
+    let step = if step.is_zero() { Qty::units(1) } else { step };
+    let current = shifted(computed, delta, step).hundredths();
+    let s = step.hundredths();
+    let next = if up {
+        (current / s).saturating_add(1).saturating_mul(s)
+    } else {
+        current.div_ceil(s).saturating_sub(1).saturating_mul(s)
+    };
+    let next = Qty::from_hundredths(next).max(computed.min(step));
+    signed(next) - signed(computed)
+}
+
+/// `base + delta` borné à `[min(base, floor), Qty::MAX]`.
+fn shifted(base: Qty, delta: i64, floor: Qty) -> Qty {
+    let raw = i128::from(base.hundredths()) + i128::from(delta);
+    let raw = u64::try_from(raw.max(0)).unwrap_or(u64::MAX);
+    Qty::from_hundredths(raw).max(base.min(floor))
+}
+
+fn signed(qty: Qty) -> i64 {
+    i64::try_from(qty.hundredths()).unwrap_or(i64::MAX)
 }
 
 /// Liste de courses : `to_buy = max(0, Σ recettes + minimum − stock) + Σ manuels`.
@@ -113,6 +162,7 @@ pub fn shopping_list(
                     have,
                     minimum,
                     needs,
+                    adjust: 0,
                 },
             ))
         })
@@ -366,5 +416,72 @@ mod tests {
         );
         let order: Vec<&str> = list.iter().map(|e| e.product.as_str()).collect();
         assert_eq!(order, ["lait", "eponge", "zeste", "truc"]);
+    }
+
+    #[test]
+    fn a_hand_adjustment_moves_the_line_by_steps_and_recounts_packs() {
+        let butter = Product {
+            step: Qty::units(100),
+            ..product("Beurre", Unit::G, "Crèmerie", Qty::units(250))
+        };
+        let catalog = Catalog::from_iter([(id("beurre"), butter.clone())]);
+        let line = |delta: i64| {
+            shopping_list(
+                &Stock::default(),
+                &catalog,
+                &BTreeMap::new(),
+                &[recipe_need("beurre", Qty::units(200))],
+            )
+            .remove(0)
+            .adjusted(delta, Some(&butter))
+        };
+        let up = adjust_step(Qty::units(200), 0, butter.step, true);
+        assert_eq!(up, 10_000, "200 g → 300 g");
+        let e = line(up);
+        assert_eq!(
+            (e.to_buy, e.packs, e.buy_qty, e.adjust),
+            (Qty::units(300), 2, Qty::units(500), 10_000)
+        );
+
+        let down = adjust_step(Qty::units(200), 0, butter.step, false);
+        assert_eq!(line(down).to_buy, Qty::units(100), "200 g → 100 g");
+        let floor = adjust_step(Qty::units(200), down, butter.step, false);
+        assert_eq!(line(floor).to_buy, Qty::units(100), "jamais sous un pas");
+        assert_eq!(
+            line(-1_000_000).to_buy,
+            Qty::units(100),
+            "réglage trop bas borné"
+        );
+        assert_eq!(line(0).adjust, 0);
+    }
+
+    #[test]
+    fn steps_land_on_multiples_and_a_small_need_stays_reachable() {
+        let step = Qty::units(100);
+        assert_eq!(
+            adjust_step(Qty::units(250), 0, step, true),
+            5_000,
+            "250 → 300"
+        );
+        assert_eq!(
+            adjust_step(Qty::units(250), 0, step, false),
+            -5_000,
+            "250 → 200"
+        );
+        assert_eq!(
+            adjust_step(Qty::units(50), 0, step, false),
+            0,
+            "50 g reste 50 g"
+        );
+        assert_eq!(
+            adjust_step(Qty::units(50), 0, step, true),
+            5_000,
+            "50 → 100"
+        );
+        assert_eq!(
+            adjust_step(Qty::units(2), 0, Qty::ZERO, true),
+            100,
+            "pas nul : une unité"
+        );
     }
 }

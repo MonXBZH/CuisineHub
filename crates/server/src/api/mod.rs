@@ -61,6 +61,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/recipes/{id}/shopping", post(shopping::add_recipe))
         .route("/shopping", get(shopping::view))
         .route("/shopping/items", post(shopping::add_item))
+        .route(
+            "/shopping/products/{product}/step",
+            post(shopping::step_product),
+        )
         .route("/shopping/items/{id}", delete(shopping::delete_item))
         .route("/shopping/items/{id}/check", post(shopping::check_item))
         .route(
@@ -115,6 +119,17 @@ async fn write<T: Send + 'static>(
     blocking(state, move |conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = f(&tx)?;
+        // Une ligne de courses sortie de la liste oublie son réglage au −/+ : revenue plus
+        // tard, elle repart de son calcul.
+        let list_may_change = [
+            Topic::Shopping,
+            Topic::Stock,
+            Topic::Products,
+            Topic::Recipes,
+        ];
+        if topics.iter().any(|topic| list_may_change.contains(topic)) {
+            crate::store::shopping::forget_stale(&tx)?;
+        }
         tx.commit()?;
         for topic in topics {
             events.publish(*topic);

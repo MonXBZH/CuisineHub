@@ -1,7 +1,9 @@
 //! Lignes de la liste : produit (case et détail), article libre, ligne couverte par le stock,
 //! achats barrés et « Vider ».
 
-use cuisine_api::{Bought, CheckProduct, DetailLine, FreeItem, ProductId, ToBuy};
+use cuisine_api::{
+    Bought, CheckProduct, DetailLine, FreeItem, ProductId, StepDirection, StepRequest, ToBuy,
+};
 use leptos::html::Input;
 use leptos::prelude::*;
 
@@ -92,6 +94,16 @@ pub fn ProductRow(data: Data, item: ToBuy, ui: Ui) -> impl IntoView {
     };
     let packs = packs_text(&item);
     let detail = item.clone();
+    let step = {
+        let path = format!("/shopping/products/{product}/step");
+        move |direction| {
+            data.act(
+                api::post_done(path.clone(), Some(StepRequest { direction })),
+                SHOPPING,
+            );
+        }
+    };
+    let name = item.name.clone();
     view! {
         <div class="shop-row">
             <Tick data label=format!("Pris : {}", item.name) checked=false act=tick />
@@ -105,6 +117,27 @@ pub fn ProductRow(data: Data, item: ToBuy, ui: Ui) -> impl IntoView {
                 <span class="q">{item.qty_text}</span>
                 <span class="dim">{packs}</span>
             </button>
+            <div class="ctl">
+                <button
+                    class="btn round"
+                    type="button"
+                    aria-label=format!("Moins : {name}")
+                    on:click={
+                        let step = step.clone();
+                        move |_| step(StepDirection::Down)
+                    }
+                >
+                    "−"
+                </button>
+                <button
+                    class="btn round"
+                    type="button"
+                    aria-label=format!("Plus : {name}")
+                    on:click=move |_| step(StepDirection::Up)
+                >
+                    "+"
+                </button>
+            </div>
         </div>
         {move || is_open.get().then(|| view! { <Detail data item=detail.clone() ui /> })}
     }

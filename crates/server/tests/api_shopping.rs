@@ -580,3 +580,104 @@ async fn recipe_lines_covered_by_stock_stay_visible_and_removable() {
     assert_eq!(shopping(&hub, &cookie).await["covered"], json!([]));
     assert_eq!(count(&hub, "SELECT COUNT(*) FROM shopping_items"), 0);
 }
+
+async fn step(hub: &Hub, cookie: &str, product: &str, direction: &str) -> StatusCode {
+    let uri = format!("/api/shopping/products/{product}/step");
+    call(
+        hub,
+        cookie,
+        "POST",
+        &uri,
+        Some(json!({ "direction": direction })),
+    )
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn plus_and_minus_adjust_a_line_until_it_is_bought() {
+    let hub = hub();
+    let (cookie, milk, _) = spec_example(&hub).await;
+
+    assert_eq!(
+        step(&hub, &cookie, &milk, "up").await,
+        StatusCode::NO_CONTENT
+    );
+    let line = shopping(&hub, &cookie).await["to_buy"][0].clone();
+    assert_eq!(
+        (line["qty_text"].as_str(), line["packs"].as_u64()),
+        (Some("2,1 L"), Some(3))
+    );
+    let last = line["detail"].as_array().expect("détail").last().cloned();
+    assert_eq!(
+        last.map(|d| (d["label"].clone(), d["qty_text"].clone())),
+        Some((json!("Réglé au −/+"), json!("+10 cl")))
+    );
+
+    for _ in 0..3 {
+        assert_eq!(
+            step(&hub, &cookie, &milk, "down").await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let line = shopping(&hub, &cookie).await["to_buy"][0].clone();
+    assert_eq!(
+        (line["qty_text"].as_str(), line["packs"].as_u64()),
+        (Some("1,8 L"), Some(2))
+    );
+
+    assert_eq!(check(&hub, &cookie, &milk).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(stock_text(&hub, &cookie, &milk).await, "3 L");
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM shopping_adjust"), 0);
+    assert_eq!(step(&hub, &cookie, &milk, "up").await, StatusCode::CONFLICT);
+    assert_eq!(
+        step(&hub, &cookie, "p-inconnu", "up").await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        step(&hub, &cookie, &milk, "sideways").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[tokio::test]
+async fn minus_never_goes_below_one_step_and_back_to_zero_forgets_the_adjustment() {
+    let hub = hub();
+    let (cookie, milk, _) = spec_example(&hub).await;
+    for _ in 0..25 {
+        step(&hub, &cookie, &milk, "down").await;
+    }
+    assert_eq!(
+        shopping(&hub, &cookie).await["to_buy"][0]["qty_text"],
+        "10 cl"
+    );
+    for _ in 0..19 {
+        step(&hub, &cookie, &milk, "up").await;
+    }
+    assert_eq!(
+        shopping(&hub, &cookie).await["to_buy"][0]["qty_text"],
+        "2 L"
+    );
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM shopping_adjust"), 0);
+}
+
+#[tokio::test]
+async fn a_line_that_leaves_the_list_forgets_its_adjustment() {
+    let hub = hub();
+    let (cookie, milk, _) = spec_example(&hub).await;
+    for _ in 0..5 {
+        step(&hub, &cookie, &milk, "down").await;
+    }
+    assert_eq!(
+        shopping(&hub, &cookie).await["to_buy"][0]["qty_text"],
+        "1,5 L"
+    );
+    set_stock(&hub, &cookie, &milk, "5 L").await;
+    assert_eq!(shopping(&hub, &cookie).await["to_buy"], json!([]));
+    assert_eq!(count(&hub, "SELECT COUNT(*) FROM shopping_adjust"), 0);
+    set_stock(&hub, &cookie, &milk, "1 L").await;
+    assert_eq!(
+        shopping(&hub, &cookie).await["to_buy"][0]["qty_text"],
+        "2 L"
+    );
+}
